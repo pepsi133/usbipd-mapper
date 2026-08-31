@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from usbipd_mapper import cli, errors
+from usbipd_mapper.commands import doctor
+from usbipd_mapper.common import device as device_mod
 from usbipd_mapper.common import store as store_mod
 from usbipd_mapper.host import usbipd
 
@@ -183,3 +185,62 @@ def test_doctor_empty_host_reports_nothing_to_do(cfg, monkeypatch):
     code, out, _ = run(["--json", "doctor"])
     assert code == 0
     assert json.loads(out)["data"]["inventory"]["entries"] == []
+
+
+# ── phase 0.1 tasks 1-2: classify() driven by exposure, not belief ──────────
+
+
+def test_task1_live_device_with_record_but_no_policy_is_not_consistent():
+    """A device this tool enrolled, then someone ran `usbipd policy remove`
+    on outside the tool: the bind survives, but no policy governs it any
+    more. `consistent` requires a policy -- this must never be it."""
+    dev_raw = {
+        "BusId": "5-2",
+        "ClientIPAddress": None,
+        "Description": "CP2102 USB to UART Bridge Controller",
+        "InstanceId": r"USB\VID_10C4&PID_EA60\0001",
+        "PersistedGuid": "99999999-9999-9999-9999-999999999999",
+    }
+    # The policy text carries no rule for this GUID at all -- it was removed.
+    policy_text = "GUID  EFFECT  OPERATION  BUSID  VID:PID\n"
+    devices = [device_mod.Device.from_raw(dev_raw, policy_text)]
+    records = {
+        "10c4:ea60/0001": store_mod.HistoryRecord(
+            id="10c4:ea60/0001",
+            first_seen="t0",
+            last_seen="t0",
+            policy_guid="99999999-9999-9999-9999-999999999999",
+            descriptions=["CP2102 USB to UART Bridge Controller"],
+        ),
+    }
+
+    entries = doctor.classify(devices, records, policy_text, [])
+
+    assert [e["category"] for e in entries] == [doctor.UNMANAGED_EXPOSED]
+    (entry,) = entries
+    assert entry["category"] != doctor.CONSISTENT
+    assert entry["busid"] == "5-2"
+    assert entry["message"]
+
+
+def test_task2_live_shared_device_with_no_policy_and_no_record_is_reported():
+    """`usbipd bind --busid X` is a normal elevated operation, run once, by
+    an admin, an older tool, or a previous session -- it survives reboots
+    with no policy and no state.json record. This must not vanish."""
+    dev_raw = {
+        "BusId": "5-2",
+        "ClientIPAddress": None,
+        "Description": "Some webcam",
+        "InstanceId": r"USB\VID_0AAA&PID_0BBB\SERIALX",
+        "PersistedGuid": "88888888-8888-8888-8888-888888888888",
+    }
+    policy_text = "GUID  EFFECT  OPERATION  BUSID  VID:PID\n"
+    devices = [device_mod.Device.from_raw(dev_raw, policy_text)]
+
+    entries = doctor.classify(devices, {}, policy_text, [])
+
+    assert len(entries) == 1
+    (entry,) = entries
+    assert entry["category"] == doctor.FOREIGN
+    assert entry["busid"] == "5-2"
+    assert entry["message"]

@@ -34,8 +34,13 @@ CONFIG_FILENAME = "config.toml"
 _ALLOWED_MATCH_KEYS = frozenset({"vid_pid", "serial"})
 _REJECTED_MATCH_KEYS = frozenset({"location", "busid"})
 
-# Daemon-only; there is no daemon in this build (see non-negotiable 6).
-_REJECTED_MODE = "permanent"
+# Strict means a whitelist, not a denylist of the two keys anyone thought of
+# (non-negotiable 6). A key outside these sets is rejected, not ignored --
+# an ignored `serail` typo silently widens a serial-scoped match to the bare
+# model, which is exactly what non-negotiable 1 forbids.
+_ALLOWED_TOP_LEVEL_TABLES = frozenset({"device", "rule", "port"})
+_ALLOWED_DEVICE_KEYS = frozenset({"name", "match"})
+_ALLOWED_RULE_KEYS = frozenset({"name", "match", "vm", "mode", "ttl"})
 
 
 def load(path: Path) -> tomlkit.TOMLDocument:
@@ -63,16 +68,58 @@ class Rejection:
 
 
 def _check_match_table(table_name: str, entry_name: str | None, match: dict[str, Any]) -> list[Rejection]:
+    """Whitelist, not denylist: any key outside ``_ALLOWED_MATCH_KEYS`` is
+    rejected, whether it's a known address key (``location``/``busid``,
+    which get the non-negotiable-1 explanation) or an outright typo (which
+    gets told it isn't recognised at all)."""
     rejections = []
-    for key in _REJECTED_MATCH_KEYS & match.keys():
-        where = f"[[{table_name}]]" + (f" {entry_name!r}" if entry_name else "")
+    where = f"[[{table_name}]]" + (f" {entry_name!r}" if entry_name else "")
+    for key in match:
+        if key in _ALLOWED_MATCH_KEYS:
+            continue
+        if key in _REJECTED_MATCH_KEYS:
+            rejections.append(
+                Rejection(
+                    table_name,
+                    key,
+                    f"{where} matches on {key!r}, which is an address, not identity — an address is "
+                    f"never persisted as a match (see non-negotiable 1 in BUILD.md). Match on a real "
+                    f"serial instead, or drop the key to match the bare {match.get('vid_pid', 'vid_pid')} "
+                    "model.",
+                )
+            )
+        else:
+            rejections.append(
+                Rejection(
+                    table_name,
+                    key,
+                    f"{where} matches on {key!r}, which is not a supported match key -- only "
+                    f"{sorted(_ALLOWED_MATCH_KEYS)} are. A typo here would otherwise silently widen the "
+                    "match: an unrecognised `serial`-like key is simply absent, and an absent `serial` "
+                    "key matches the bare vid_pid model instead of the one device you meant (non-"
+                    "negotiable 1). Fix the key name, or drop it to match the bare model on purpose.",
+                )
+            )
+    return rejections
+
+
+def _check_entry_keys(
+    table_name: str, entry_name: str | None, entry: dict[str, Any], allowed: frozenset[str]
+) -> list[Rejection]:
+    """Whitelist for a ``[[device]]``/``[[rule]]`` entry's own top-level
+    keys, same reasoning as :func:`_check_match_table` one level up: a
+    typoed field name must be rejected, not silently inert."""
+    rejections = []
+    where = f"[[{table_name}]]" + (f" {entry_name!r}" if entry_name else "")
+    for key in entry:
+        if key in allowed:
+            continue
         rejections.append(
             Rejection(
                 table_name,
                 key,
-                f"{where} matches on {key!r}, which is an address, not identity — an address is never "
-                f"persisted as a match (see non-negotiable 1 in BUILD.md). Match on a real serial instead, "
-                f"or drop the key to match the bare {match.get('vid_pid', 'vid_pid')} model.",
+                f"{where} has an unrecognised key {key!r} -- only {sorted(allowed)} are supported in "
+                f"[[{table_name}]]. Fix the key name, or remove it.",
             )
         )
     return rejections
@@ -83,6 +130,19 @@ def validate(doc: tomlkit.TOMLDocument) -> list[Rejection]:
     first one — so a caller that must keep going (``doctor``) can report all
     of them in one pass."""
     rejections: list[Rejection] = []
+
+    for key in doc.keys():
+        if key in _ALLOWED_TOP_LEVEL_TABLES:
+            continue
+        rejections.append(
+            Rejection(
+                key,
+                key,
+                f"[[{key}]] is not a recognised top-level table -- only "
+                f"{sorted(_ALLOWED_TOP_LEVEL_TABLES)} are. A typo here (e.g. [[divice]] for [[device]]) "
+                "would otherwise be silently inert. Fix the table name, or remove it.",
+            )
+        )
 
     if doc.get("port"):
         rejections.append(
@@ -95,20 +155,30 @@ def validate(doc: tomlkit.TOMLDocument) -> list[Rejection]:
         )
 
     for entry in doc.get("device", []):
-        rejections.extend(_check_match_table("device", entry.get("name"), dict(entry.get("match", {}))))
+        name = entry.get("name")
+        rejections.extend(_check_entry_keys("device", name, entry, _ALLOWED_DEVICE_KEYS))
+        rejections.extend(_check_match_table("device", name, dict(entry.get("match", {}))))
 
     for entry in doc.get("rule", []):
         name = entry.get("name")
+        rejections.extend(_check_entry_keys("rule", name, entry, _ALLOWED_RULE_KEYS))
         rejections.extend(_check_match_table("rule", name, dict(entry.get("match", {}))))
-        if entry.get("mode") == _REJECTED_MODE:
+        if "mode" in entry:
+            # No scheduling mode is implemented in this build -- leases,
+            # `sweep`, and `--ttl` are phase 5, and there is no daemon to
+            # ever act on `mode = "permanent"` either (non-negotiable 6).
+            # Accepting a mode nothing acts on, or recommending one that
+            # doesn't exist yet, leaves an operator believing a mapping is
+            # live when it never will be -- reject every mode value until
+            # its implementing phase lands and re-opens it.
             where = f"[[rule]] {name!r}" if name else "[[rule]]"
             rejections.append(
                 Rejection(
                     "rule",
                     "mode",
-                    f'{where} has mode = "permanent", which is daemon-only — there is no daemon in this '
-                    f"build, so a permanent mapping would never be acted on. Use mode = \"ttl\" with a "
-                    f'--ttl, or remove the mode line and re-enroll on demand.',
+                    f"{where} sets mode = {entry.get('mode')!r}, but no scheduling mode is implemented "
+                    "in this build -- a rule with no mode line is enrolled on demand, which is the only "
+                    "behaviour this build has. Remove the mode line.",
                 )
             )
 

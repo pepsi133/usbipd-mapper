@@ -32,7 +32,7 @@ attached — see `docs/MEASURED.md` for the measurements behind it.
 **Detach does not release a device.** After the first attach, the device is
 auto-bound; detaching returns it to `Shared`, not to unshared. Only an
 elevated `release`/`unbind` gives it back to Windows outright. (Neither
-`detach` nor `release` exist yet — phase 5 and phase 3, respectively.)
+`release` nor `detach` exist yet — phase 2 and phase 3, respectively.)
 
 ## What's dropped from the design, on purpose
 

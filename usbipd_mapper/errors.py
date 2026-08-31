@@ -123,6 +123,18 @@ class ConfigError(UsbipdMapperError):
     code = "config_rejected"
 
 
+class StateError(UsbipdMapperError):
+    """``state.json`` (non-negotiable 6) carries a device record missing a
+    field this build requires to construct it -- hand-edited, or written by
+    an incompatible version. Lenient on unknown keys does not mean brittle
+    on missing ones: this replaces a bare ``TypeError`` out of
+    ``HistoryRecord.__init__`` with a message naming the file and the
+    record. Exit 1: a corrupt local file, not a usage or config problem."""
+
+    exit_code = 1
+    code = "state_error"
+
+
 class UsbipdNotFoundError(UsbipdMapperError):
     """``usbipd.exe`` could not be located."""
 

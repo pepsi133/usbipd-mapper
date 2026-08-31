@@ -3,8 +3,16 @@
 The substance of phase 0: cross-reference four sources — live devices,
 ``usbipd policy list``, the inherited ``state.json`` records, and any leases
 in it — and classify every one of them as exactly one of :data:`CONSISTENT`,
-:data:`DRIFTED_MISMATCH`, :data:`DRIFTED_VACANT`, :data:`FOREIGN`, or
-:data:`ORPHANED_RECORD`.
+:data:`DRIFTED_MISMATCH`, :data:`DRIFTED_VACANT`, :data:`FOREIGN`,
+:data:`UNMANAGED_EXPOSED`, or :data:`ORPHANED_RECORD`.
+
+The scan's real axis is exposure, not belief (phase 0.1 tasks 1-2): a live
+device that is not ``NotShared`` is reachable by a guest regardless of
+whether this tool currently has a policy or a record for it, so every live,
+non-``NotShared`` device ends up attributed to exactly one entry above —
+never silently folded into ``consistent`` for lack of a better bucket, and
+never dropped because neither the policy loop nor the record loop happened
+to walk over it.
 
 Both drift variants matter for the same reason: an AutoBind policy is keyed
 on a busid, not a device (docs/MEASURED.md "Bus addressing"), so a reboot
@@ -31,6 +39,7 @@ CONSISTENT = "consistent"
 DRIFTED_MISMATCH = "drifted/mismatch"
 DRIFTED_VACANT = "drifted/vacant"
 FOREIGN = "foreign"
+UNMANAGED_EXPOSED = "unmanaged/exposed"
 ORPHANED_RECORD = "orphaned_record"
 
 
@@ -46,6 +55,36 @@ def _record_for_guid(records: dict[str, HistoryRecord], guid: str) -> HistoryRec
         if rec.policy_guid and rec.policy_guid.lower() == lowered:
             return rec
     return None
+
+
+def _unmanaged_exposed_entry(
+    dev_id: str, busid: str, state: str, description: str | None, leases: list[Any]
+) -> dict[str, Any]:
+    """Task 1: live, exposed, and this tool has a record of it -- but no
+    policy rule governs the socket right now. Ordinary cause: this tool
+    enrolled it, then someone ran `usbipd policy remove --guid ...` outside
+    the tool (or the policy that governed it moved to a different busid
+    entirely, leaving this one behind -- see the device-scan pass in
+    :func:`classify`). The bind persists; nothing governs it any more.
+    `consistent` per PHASE.md 0.8 requires a policy, so this is never that
+    -- and it is not `foreign` either, since a record *does* claim it (see
+    docs/IMPLEMENTATION-NOTES.md for the call)."""
+    return {
+        "category": UNMANAGED_EXPOSED,
+        "guid": None,
+        "busid": busid,
+        "id": dev_id,
+        "description": description,
+        "lease": _lease_for(leases, dev_id),
+        "message": (
+            f"{_describe(dev_id, description)} is {state} at busid {busid} -- reachable by any guest "
+            "that can talk to this host's usbipd -- but no policy currently governs that socket. This "
+            "tool has a record of enrolling it, so the policy was most likely removed with `usbipd "
+            f"policy remove` outside this tool, or moved to cover a different socket. Run "
+            f"`usbipd-mapper enroll {busid}` to re-govern it once enroll is built, or "
+            f"`usbipd unbind --busid {busid}` to withdraw it yourself."
+        ),
+    }
 
 
 def _lease_for(leases: list[Any], dev_id: str) -> dict[str, Any] | None:
@@ -70,13 +109,24 @@ def classify(
     ``state.json`` record that claims its GUID (consistent/mismatch/vacant)
     or has no claimant at all (foreign). Whatever's left in ``records``
     afterward is either still live under a policy the rule loop somehow
-    didn't attribute to it (rare; folded into consistent) or genuinely
-    orphaned: no live device, no policy.
+    didn't attribute to it (rare; folded into consistent), live with no
+    policy governing it at all (``unmanaged/exposed`` -- task 1), or
+    genuinely orphaned: no live device, no policy. A final pass over every
+    live device catches what neither loop above ever had a reason to look
+    at: bound or shared entirely outside this tool, with no policy and no
+    record (``foreign`` -- task 2).
     """
     live_by_busid = {dev.busid: dev for dev in devices if dev.busid}
     live_by_id = {dev.id: dev for dev in devices if dev.busid}
     entries: list[dict[str, Any]] = []
     handled_record_ids: set[str] = set()
+    # Every busid already attributed to an entry above, and every vid_pid
+    # covered by a --hardware-id rule (which attributes by model, not
+    # socket) -- the record-loop and live-device passes below use this to
+    # tell "already accounted for" from "nothing governs this" without
+    # re-deriving it.
+    reported_busids: set[str] = set()
+    hw_covered_vid_pids: set[str] = set()
 
     for rule in policy_mod.parse(policy_text):
         if rule.busid is None:
@@ -84,6 +134,7 @@ def classify(
             # policy.add_args never emits one (only --busid), so any such
             # rule found live was created outside this tool -- foreign by
             # definition, whatever it matches.
+            hw_covered_vid_pids.add(rule.vid_pid)
             entries.append(
                 {
                     "category": FOREIGN,
@@ -100,6 +151,7 @@ def classify(
             )
             continue
 
+        reported_busids.add(rule.busid)
         occupant = live_by_busid.get(rule.busid)
         rec = _record_for_guid(records, rule.guid)
 
@@ -200,21 +252,28 @@ def classify(
             continue
         live_dev = live_by_id.get(rec_id)
         if live_dev is not None and live_dev.state != STATE_NOT_SHARED:
-            # Live and exposed, but the rule loop above didn't attribute it
-            # to this record -- e.g. a stale policy_guid that no longer
-            # appears in the current policy list while some other rule now
-            # covers the same busid. Rare; folded into consistent rather
-            # than inventing a sixth category for it.
-            entries.append(
-                {
-                    "category": CONSISTENT,
-                    "guid": None,
-                    "busid": live_dev.busid,
-                    "id": rec_id,
-                    "description": rec.descriptions[-1] if rec.descriptions else None,
-                    "lease": _lease_for(leases, rec_id),
-                }
-            )
+            description = rec.descriptions[-1] if rec.descriptions else None
+            if live_dev.busid in reported_busids:
+                # Live and exposed, but the rule loop above didn't attribute
+                # it to *this* record -- e.g. a stale policy_guid that no
+                # longer appears in the current policy list while some other
+                # rule now covers the same busid. The socket is still
+                # governed by *a* policy, just not the one this record
+                # remembers; rare, and folded into consistent rather than
+                # inventing a sixth category for it.
+                entries.append(
+                    {
+                        "category": CONSISTENT,
+                        "guid": None,
+                        "busid": live_dev.busid,
+                        "id": rec_id,
+                        "description": description,
+                        "lease": _lease_for(leases, rec_id),
+                    }
+                )
+            else:
+                entries.append(_unmanaged_exposed_entry(rec_id, live_dev.busid, live_dev.state, description, leases))
+            reported_busids.add(live_dev.busid)
             continue
         description = rec.descriptions[-1] if rec.descriptions else None
         entries.append(
@@ -228,6 +287,47 @@ def classify(
                     f"state.json remembers {_describe(rec_id, description)}, but it is not currently "
                     "plugged in and no policy covers it. No action needed -- it will age out of "
                     "history on its own, or remove it by hand from state.json."
+                ),
+            }
+        )
+
+    # Task 2 (plus the tail of task 1): a device can be live and exposed with
+    # its busid unattributed by anything above -- `usbipd bind --busid X` is
+    # a normal elevated operation, run once by an admin, an older tool, or a
+    # previous session, and it survives reboots with no trace either loop
+    # above walks over. This also catches a record-loop record whose GUID
+    # was consumed by an unrelated rule (e.g. a vacant policy still pinned
+    # to the busid the device *used* to occupy) while the device itself
+    # sits live at a *different*, currently-ungoverned busid -- the record
+    # loop above only ever sees it as "handled" and never re-examines where
+    # it actually lives now, so this pass -- keyed on the live device's own
+    # id, not on handled_record_ids -- is the only one that catches that.
+    # Checked against `records` directly rather than `handled_record_ids`
+    # for exactly that reason.
+    for dev in devices:
+        if not dev.busid or dev.state == STATE_NOT_SHARED:
+            continue
+        if dev.busid in reported_busids or dev.vid_pid in hw_covered_vid_pids:
+            continue
+        reported_busids.add(dev.busid)
+        rec = records.get(dev.id)
+        if rec is not None:
+            description = rec.descriptions[-1] if rec.descriptions else None
+            entries.append(_unmanaged_exposed_entry(dev.id, dev.busid, dev.state, description, leases))
+            continue
+        entries.append(
+            {
+                "category": FOREIGN,
+                "guid": None,
+                "busid": dev.busid,
+                "occupant_id": dev.id,
+                "occupant_description": dev.description or None,
+                "message": (
+                    f"{_describe(dev.id, dev.description or None)} is {dev.state} at busid "
+                    f"{dev.busid} with no policy rule and no state.json record -- bound or shared "
+                    "entirely outside this tool. Run "
+                    f"`usbipd-mapper enroll {dev.busid}` to adopt it once enroll is built, or "
+                    f"`usbipd unbind --busid {dev.busid}` to withdraw it yourself."
                 ),
             }
         )

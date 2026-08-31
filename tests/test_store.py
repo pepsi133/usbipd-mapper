@@ -1,5 +1,8 @@
 import json
 
+import pytest
+
+from usbipd_mapper import errors
 from usbipd_mapper.common import device, store
 
 
@@ -137,6 +140,23 @@ def test_unknown_keys_survive_through_update_of_unrelated_devices(tmp_path):
     by_id = {d["id"]: d for d in raw["devices"]}
     assert by_id["untouched"]["note"] == "do-not-lose-me"
     assert "new-device" in by_id
+
+
+# ── phase 0.1 task 5: a missing known field is a StateError, not a TypeError ──
+
+
+def test_missing_required_field_raises_state_error_naming_file_and_record(tmp_path):
+    path = tmp_path / store.STATE_FILENAME
+    path.write_text(
+        json.dumps({"schema": 2, "devices": [{"id": "10c4:ea60/0001", "first_seen": "t0"}]})
+    )
+    with pytest.raises(errors.StateError) as excinfo:
+        store.load(path)
+    assert str(path) in excinfo.value.message
+    assert "10c4:ea60/0001" in excinfo.value.message
+    assert "last_seen" in excinfo.value.message
+    assert excinfo.value.detail["record_id"] == "10c4:ea60/0001"
+    assert excinfo.value.detail["missing"] == ["last_seen"]
 
 
 def test_schema_1_bare_array_migrates_and_rekeys_on_canonical_id(tmp_path):

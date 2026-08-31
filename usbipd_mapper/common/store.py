@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import errors
 from . import identity
 from .device import Device, parse_instance_id
 
@@ -46,6 +47,11 @@ class HistoryRecord:
     last_seen: str
     descriptions: list[str] = field(default_factory=list)
     busids_seen: list[str] = field(default_factory=list)
+    # Deliberate: a record loaded without this key (or `last_state` below)
+    # gets an affirmative default here rather than staying unset. No unknown
+    # data is lost by it -- `from_dict`/`to_dict` round-trip `extra`
+    # losslessly regardless -- this only ever affects a *known* field this
+    # build itself omitted when it last wrote the record. Not a bug.
     connected: bool = False
     # The most recently observed four-state value. Needed so a record for a
     # device usbipd no longer reports at all (unbound + unplugged) still has
@@ -79,10 +85,23 @@ class HistoryRecord:
         "policy_guid",
     )
 
+    # Fields with no dataclass default -- absent, `HistoryRecord(**known)`
+    # raises a bare `TypeError` naming a Python constructor, not a
+    # `state.json` record. `from_dict` turns that into a `StateError`
+    # naming the file and the record instead (phase 0.1 task 5).
+    _REQUIRED_FIELDS = ("id", "first_seen", "last_seen")
+
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "HistoryRecord":
+    def from_dict(cls, raw: dict[str, Any], path: Path) -> "HistoryRecord":
         known = {k: v for k, v in raw.items() if k in cls._KNOWN_FIELDS}
         extra = {k: v for k, v in raw.items() if k not in cls._KNOWN_FIELDS}
+        missing = [f for f in cls._REQUIRED_FIELDS if f not in known]
+        if missing:
+            raise errors.StateError(
+                f"{path}: record {raw.get('id', '<missing id>')!r} is missing required field(s) "
+                f"{', '.join(missing)} -- hand-edited, or written by an incompatible version.",
+                detail={"file": str(path), "record_id": raw.get("id"), "missing": missing},
+            )
         return cls(**known, extra=extra)
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,7 +138,13 @@ def load(path: Path) -> StateDoc:
         pending = raw.get(PENDING_KEY, [])
         extra = {k: v for k, v in raw.items() if k not in _TOP_LEVEL_KEYS}
 
-    records = {d["id"]: HistoryRecord.from_dict(d) for d in devices_raw}
+    # Keyed off the record's own validated `id`, not `d["id"]` up front --
+    # a record missing `id` entirely must still reach `from_dict` and raise
+    # `StateError`, not a bare `KeyError` one line earlier.
+    records = {}
+    for d in devices_raw:
+        rec = HistoryRecord.from_dict(d, path)
+        records[rec.id] = rec
     if schema < STATE_SCHEMA_VERSION:
         records = _migrate_v1_to_v2(records)
 
