@@ -1,0 +1,35 @@
+# --- local working material, never published -------------------------------
+LOCAL.md
+BUILD.md
+REVIEW.md
+PHASE.md
+docs/IMPLEMENTATION-NOTES.md
+
+# --- runtime config and state ----------------------------------------------
+config.toml
+state.json
+!config/*.example.toml
+
+# --- generated output: never commit ----------------------------------------
+*.log
+.coverage
+htmlcov/
+*.orig
+*.rej
+
+# --- python ----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- editors / tooling ------------------------------------------------------
+.idea/
+.vscode/
+.remember/
