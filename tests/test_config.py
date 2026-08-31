@@ -150,10 +150,10 @@ def test_validate_rejects_unknown_vm_key(tmp_path):
 
 
 def test_validate_rejects_typoed_match_key(tmp_path):
-    """phase-0.1 task 3: a whitelist, not a denylist of the two keys anyone
-    thought of -- an unrecognised match key must be rejected, not silently
-    ignored (an ignored `serail` would widen a serial-scoped match to the
-    bare model)."""
+    """A whitelist, not a denylist of the two keys anyone thought of -- an
+    unrecognised match key must be rejected, not silently ignored (an
+    ignored `serail` would widen a serial-scoped match to the bare
+    model)."""
     path = tmp_path / "config.toml"
     path.write_text('[[rule]]\nname = "r1"\nmatch = {vid_pid = "0403:6001", serail = "SERIALAAA"}\n')
     doc = config.load(path)
@@ -162,7 +162,7 @@ def test_validate_rejects_typoed_match_key(tmp_path):
 
 
 def test_validate_rejects_unknown_top_level_table(tmp_path):
-    """phase-0.1 task 3: a typoed [[divice]] must not be silently inert."""
+    """A typoed [[divice]] must not be silently inert."""
     path = tmp_path / "config.toml"
     path.write_text('[[divice]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60"}\n')
     doc = config.load(path)
@@ -171,8 +171,8 @@ def test_validate_rejects_unknown_top_level_table(tmp_path):
 
 
 def test_validate_rejects_unknown_key_in_known_table(tmp_path):
-    """phase-0.1 task 3: an unknown key inside a known table ([[device]]/
-    [[rule]]) is rejected, not silently inert."""
+    """An unknown key inside a known table ([[device]]/[[rule]]) is rejected,
+    not silently inert."""
     path = tmp_path / "config.toml"
     path.write_text('[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60"}\nnikcname = "typo"\n')
     doc = config.load(path)
@@ -181,9 +181,8 @@ def test_validate_rejects_unknown_key_in_known_table(tmp_path):
 
 
 def test_validate_rejects_any_mode_value(tmp_path):
-    """phase-0.1 task 4: no scheduling mode is implemented yet, so a rule
-    that sets one -- even "ttl" -- is rejected rather than silently
-    accepted and never acted on."""
+    """No scheduling mode is implemented yet, so a rule that sets one -- even
+    "ttl" -- is rejected rather than silently accepted and never acted on."""
     path = tmp_path / "config.toml"
     path.write_text(
         '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
@@ -220,9 +219,9 @@ def test_validate_rejects_empty_port_table(tmp_path):
 
 
 def test_permanent_rejection_message_does_not_recommend_ttl(tmp_path):
-    """phase-0.1 task 4: the old message told the operator to switch to
-    mode = "ttl", which validates and then does nothing -- following the
-    tool's own advice must not produce an inert config."""
+    """The old message told the operator to switch to mode = "ttl", which
+    validates and then does nothing -- following the tool's own advice must
+    not produce an inert config."""
     path = tmp_path / "config.toml"
     path.write_text(
         '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'

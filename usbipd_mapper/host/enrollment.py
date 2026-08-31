@@ -20,8 +20,14 @@ enough to make a device nobody chose attachable in one unelevated command.
 ``policy_guid`` on the history record of the device it created the rule for,
 and that record is keyed by canonical id. Read the GUID currently
 covering a busid, look up which canonical id claims it, and compare against
-who is in the socket now. That comparison is all of :func:`check`; running it
-across every recorded GUID instead of one device is :func:`drifted`.
+who is in the socket now. That comparison is all of :func:`check`.
+
+``commands/doctor.py`` owns drift *reporting* — walking every policy rule and
+every ``state.json`` record to say which enrollments have moved. This module
+owns only the point-in-time question :func:`check` asks: may the device in
+front of ``attach`` right now be trusted. Two implementations of the same
+walk in a security-critical module is how the wrong one gets wired later, so
+there is deliberately only one.
 
 **The check is exactly as precise as the canonical id is.** Two CP2102s both
 reporting the Silicon Labs factory-default serial ``0001`` share one canonical
@@ -70,31 +76,6 @@ class Occupancy:
         return self.status in REFUSING_STATUSES
 
 
-@dataclass(frozen=True)
-class Drift:
-    """One policy this tool created that no longer covers the device it was
-    created for. ``occupant_id is None`` means the socket is merely empty —
-    not a live mis-attribution, but the precondition for one, since whatever
-    is plugged in there next inherits the enrollment (S1-4)."""
-
-    guid: str
-    busid: str
-    enrolled_id: str
-    enrolled_description: str | None
-    occupant_id: str | None = None
-    occupant_vid_pid: str | None = None
-    occupant_description: str | None = None
-    # Where the device the policy was created for is *now*, if it is still
-    # plugged in anywhere. Needed for the remedy: `release` resolves a
-    # selector against live devices, so telling someone to release a busid
-    # that no longer exists hands them a command that fails.
-    enrolled_busid: str | None = None
-
-    @property
-    def vacant(self) -> bool:
-        return self.occupant_id is None
-
-
 def _short(guid: str | None) -> str:
     """The first GUID group — what `usbipd policy list` output is scanned for
     by eye, and enough to identify a rule among the handful a host has."""
@@ -106,9 +87,9 @@ def _describe(dev_id: str, description: str | None) -> str:
 
 
 def _record_for_guid(records: dict[str, HistoryRecord], guid: str) -> HistoryRecord | None:
-    """The history record claiming ``guid``. GUIDs are unique per rule (PLAN
-    §2.3), so at most one record can, and a linear scan over a history capped
-    at ``store.MAX_HISTORY`` needs no index."""
+    """The history record claiming ``guid``. GUIDs are unique per rule, so at
+    most one record can, and a linear scan over a history capped at
+    ``store.MAX_HISTORY`` needs no index."""
     lowered = guid.lower()
     for rec in records.values():
         if rec.policy_guid and rec.policy_guid.lower() == lowered:
@@ -119,7 +100,7 @@ def _record_for_guid(records: dict[str, HistoryRecord], guid: str) -> HistoryRec
 def check(dev: Device, records: dict[str, HistoryRecord], policy_text: str) -> Occupancy:
     """Is the policy covering ``dev`` one this tool knows the subject of?
 
-    Two independent questions, asked in this order (finding 8.6-2):
+    Two independent questions, asked in this order:
 
     1. **Is the rule recorded at all?** Whether any ``state.json`` record
        claims its GUID. Asked first, and for every scope. An earlier version
@@ -172,14 +153,14 @@ def refusal_message(dev: Device, occ: Occupancy) -> str:
             f"{where} is enrolled, but not for this device: policy {_short(occ.guid)} was created for "
             f"{_describe(occ.enrolled_id or '?', occ.enrolled_description)}, and {where} now holds "
             f"{_describe(dev.id, dev.description or None)}. An AutoBind policy is keyed on the socket, "
-            f"and a reboot can renumber the bus underneath it (PLAN D13, phase-8.5 S2-1) — so attaching "
+            f"and a reboot can renumber the bus underneath it (docs/MEASURED.md \"Bus addressing\") — so attaching "
             f"would hand a guest a device nobody enrolled. Run `usbipd-mapper release {where}` to drop "
             f"the stale policy, or `usbipd-mapper enroll {where}` to enroll what is there now."
         )
     return (
         f"{where} is already Allowed by policy {_short(occ.guid)}, but this tool has no record of which "
         f"device that policy was created for — so it cannot tell {_describe(dev.id, dev.description or None)} "
-        f"apart from an enrollment a reboot moved onto this socket (PLAN D13, phase-8.5 S2-1). Run "
+        f"apart from an enrollment a reboot moved onto this socket (docs/MEASURED.md \"Bus addressing\"). Run "
         f"`usbipd-mapper enroll {where}` to adopt the policy for this device (no UAC prompt — it is "
         f"already Allowed)."
     )
@@ -205,17 +186,19 @@ def warning_message(dev: Device, occ: Occupancy) -> str | None:
 
 def adopt(records: dict[str, HistoryRecord], guid: str, dev: Device) -> str | None:
     """Make ``dev``'s record the **single** claimant of ``guid``, returning a
-    warning when that displaced a different one (finding 8.6-1).
+    warning when that displaced a different one.
 
     ``enroll``'s adopt branch used to write ``rec.policy_guid = guid``
-    unconditionally, which broke this module twice over. Replay S2-1: ``10-1``
-    holds a headset and carries the nRF's policy, ``attach 10-1`` is refused,
-    and the refusal points at ``enroll 10-1``. The old branch then wrote that
-    GUID onto the headset's record and the next :func:`check` returned
+    unconditionally, which broke this module twice over. Replay the reboot-
+    renumbering scenario in docs/MEASURED.md ("Bus addressing"): a socket
+    holds a different device now but still carries the original device's
+    policy, ``attach`` on that socket is refused, and the refusal points at
+    ``enroll`` on the same socket. The old branch then wrote that GUID onto
+    the new occupant's record and the next :func:`check` returned
     :data:`MATCH` — the detection laundered into an approval, silently. And
-    the nRF's record kept the GUID too, so two records claimed one rule while
-    :func:`_record_for_guid` assumes at most one can (PLAN §2.3 — GUIDs are
-    unique per rule) and would have picked between them by dict order.
+    the original device's record kept the GUID too, so two records claimed
+    one rule while :func:`_record_for_guid` assumes at most one can (GUIDs
+    are unique per rule) and would have picked between them by dict order.
 
     So the old claimant is cleared here, and the caller is handed a sentence
     naming both devices. The adoption still goes through: the user typed
@@ -237,100 +220,11 @@ def adopt(records: dict[str, HistoryRecord], guid: str, dev: Device) -> str | No
         f"policy {_short(guid)} was recorded for "
         f"{_describe(previous.id, previous.descriptions[-1] if previous.descriptions else None)} and is "
         f"now recorded for {_describe(dev.id, dev.description or None)} — an AutoBind rule is keyed on "
-        f"the socket, not the device (PLAN D13), so this adopts an enrollment that was created for "
+        f"the socket, not the device, so this adopts an enrollment that was created for "
         f"something else. Run `usbipd-mapper release {dev.busid or dev.id}` instead if you meant to drop it."
     )
 
 
-def drifted(
-    records: dict[str, HistoryRecord],
-    devices: list[Device],
-    policy_text: str,
-) -> list[Drift]:
-    """Every policy this tool created that no longer covers the device it was
-    created for (phase-8.6 Task 2).
-
-    The inverse of :func:`check`: that one asks "may I attach the thing in
-    front of me", this one asks "are any of my enrollments now pointing
-    somewhere else" — which is the question a user whose enrollment migrated
-    to their headset over a reboot needs answered without having to attach
-    anything first.
-
-    Hardware-id rules are skipped: they follow the model, so they cannot
-    drift onto another device. A recorded GUID that no longer appears in
-    ``policy list`` is skipped too — the rule was removed outside this tool,
-    which is stale bookkeeping rather than a mis-aimed enrollment.
-    """
-    live = {dev.busid: dev for dev in devices if dev.connected and dev.busid}
-    by_id = {dev.id: dev for dev in devices if dev.connected and dev.busid}
-    drifts: list[Drift] = []
-    for rec in sorted(records.values(), key=lambda r: r.id):
-        rule = policy_mod.rule_for_guid(policy_text, rec.policy_guid)
-        if rule is None or rule.busid is None:
-            continue
-        occupant = live.get(rule.busid)
-        if occupant is not None and occupant.id == rec.id:
-            continue
-        drifts.append(
-            Drift(
-                guid=rule.guid,
-                busid=rule.busid,
-                enrolled_id=rec.id,
-                enrolled_description=rec.descriptions[-1] if rec.descriptions else None,
-                occupant_id=occupant.id if occupant else None,
-                occupant_vid_pid=occupant.vid_pid if occupant else None,
-                occupant_description=(occupant.description or None) if occupant else None,
-                enrolled_busid=by_id[rec.id].busid if rec.id in by_id else None,
-            )
-        )
-    return drifts
-
-
-def drift_line(drift: Drift) -> str:
-    """One human line per drifted policy, diagnosis and remedy together — a
-    user told only that their enrollment moved still has to work out that
-    ``release`` takes the busid, not the device."""
-    head = (
-        f"policy {_short(drift.guid)} was created for "
-        f"{_describe(drift.enrolled_id, drift.enrolled_description)}"
-    )
-    if drift.vacant:
-        # Deliberately not `release {drift.busid}`: that socket is empty by
-        # definition here, and `release` resolves its selector against live
-        # devices, so it would fail with "no device matches". Name where the
-        # enrolled device actually is instead (caught live, phase-8.6).
-        if drift.enrolled_busid:
-            remedy = (
-                f"Run `usbipd-mapper release {drift.enrolled_busid}` — the device the rule was created "
-                f"for moved there, and `release` follows the device, not the socket."
-            )
-        else:
-            remedy = (
-                f"The device it was created for is not plugged in, so there is nothing to release "
-                f"against; plug it back in and run `usbipd-mapper release {drift.enrolled_id}`."
-            )
-        return (
-            f"{head}, and busid {drift.busid} is now empty — the enrollment guards the socket, so "
-            f"whatever is plugged in there next inherits it. {remedy}"
-        )
-    return (
-        f"{head}, now covers {_describe(drift.occupant_id or '?', drift.occupant_description)} at "
-        f"busid {drift.busid}. Run `usbipd-mapper release {drift.busid}` to drop the stale policy, then "
-        f"`usbipd-mapper enroll <selector>` for the device you meant."
-    )
-
-
-def drift_dict(drift: Drift) -> dict[str, object]:
-    """The ``--json`` shape for one drift, for ``status``/``doctor``."""
-    return {
-        "guid": drift.guid,
-        "busid": drift.busid,
-        "enrolled_id": drift.enrolled_id,
-        "enrolled_description": drift.enrolled_description,
-        "occupant_id": drift.occupant_id,
-        "occupant_vid_pid": drift.occupant_vid_pid,
-        "occupant_description": drift.occupant_description,
-        "enrolled_busid": drift.enrolled_busid,
-        "vacant": drift.vacant,
-        "message": drift_line(drift),
-    }
+# Drift reporting -- walking every policy and every record to say which
+# enrollments have moved -- lives in commands/doctor.py's classify(), not
+# here. This module only answers the point-in-time question check() asks.

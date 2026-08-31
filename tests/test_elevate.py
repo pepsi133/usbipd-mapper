@@ -1,4 +1,4 @@
-"""``host.elevate.run_elevated`` unit tests (phase-3-elevation.md).
+"""``host.elevate.run_elevated`` unit tests.
 
 ``powershell.exe``/UAC can't run in CI, so ``subprocess.run`` is faked here —
 each fake stands in for one possible way the elevated side could behave
@@ -72,10 +72,9 @@ def test_run_elevated_writes_one_line_per_command_no_chaining(tmp_path, monkeypa
 
 
 def test_run_elevated_detects_the_silent_ampersand_ampersand_noop(tmp_path, monkeypatch):
-    """phase-3 'Negative test worth writing once': `Start-Process -Verb RunAs`
-    with `&&` in `-ArgumentList` returns rc=0 and changes nothing — the log
-    never gets a matching `_rc=` line. That must surface as a failure, not a
-    silently-reported success."""
+    """`Start-Process -Verb RunAs` with `&&` in `-ArgumentList` returns rc=0
+    and changes nothing — the log never gets a matching `_rc=` line. That
+    must surface as a failure, not a silently-reported success."""
 
     def fake_run(argv, capture_output, text):
         # Start-Process itself "succeeded" (UAC accepted), but nothing ever

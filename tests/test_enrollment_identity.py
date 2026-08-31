@@ -10,10 +10,12 @@ verify" — so a power cycle alone was enough to make a device nobody chose
 attachable in one unelevated command.
 
 This module (``host/enrollment.py``) is ported whole from the predecessor,
-minus the ``--yes`` override path (non-negotiable 2 / PHASE.md task 3) —
-there is no CLI attach command yet to wire ``check()`` into (that lands in
-phase 3, "the check lives in front of attach"), so these tests exercise
-``check``/``adopt``/``drifted`` directly rather than through the CLI.
+minus the ``--yes`` override path (non-negotiable 2 / PHASE.md task 3) and
+minus ``drifted``/``drift_line``/``drift_dict``, which had no production
+caller and are covered instead by ``commands/doctor.py``'s ``classify()``
+(PHASE.md task 0, P2-2). These tests exercise ``check``/``adopt`` directly;
+``tests/test_attach_cli.py`` is what wires ``check()`` in front of a real
+``attach`` invocation.
 """
 
 from __future__ import annotations
@@ -177,69 +179,19 @@ def test_there_is_no_override_warning_function_left():
     assert not hasattr(enrollment, "override_warning")
 
 
-# ── host/enrollment.drifted ──────────────────────────────────────────────
+# ── drift is not this module's job ───────────────────────────────────────
 
 
-def test_drift_reports_the_policy_that_moved_onto_another_device():
-    devices = _devices([POLY_RAW, NRF_RAW])
-    records = _records(nrf=GUID)
-    (drift,) = enrollment.drifted(records, devices, POLICY_TEXT)
-    assert drift.enrolled_id == NRF_ID and drift.occupant_id == POLY_ID
-    assert drift.busid == BUSID and not drift.vacant
-    line = enrollment.drift_line(drift)
-    assert "was created for" in line and "now covers" in line and "release 10-1" in line
-
-
-def test_drift_reports_an_enrolled_socket_that_is_now_empty():
-    """Not a live mis-attribution, but the precondition for one: whatever is
-    plugged in there next inherits the enrollment."""
-    devices = _devices([NRF_RAW])
-    records = _records(nrf=GUID)
-    (drift,) = enrollment.drifted(records, devices, POLICY_TEXT)
-    assert drift.vacant and "now empty" in enrollment.drift_line(drift)
-
-
-def test_the_vacant_remedy_names_where_the_device_went_not_the_empty_socket():
-    """`release` resolves its selector against live devices, so a remedy
-    naming the vacant busid would hand back a command that fails with "no
-    device matches". The nRF moved to 6-1, so that is what the remedy has
-    to say."""
-    devices = _devices([NRF_RAW])
-    records = _records(nrf=GUID)
-    (drift,) = enrollment.drifted(records, devices, POLICY_TEXT)
-    line = enrollment.drift_line(drift)
-    assert drift.enrolled_busid == "6-1"
-    assert "release 6-1" in line
-    assert f"release {BUSID}" not in line
-
-
-def test_the_vacant_remedy_says_so_when_the_device_is_gone_entirely():
-    records = _records(nrf=GUID)
-    (drift,) = enrollment.drifted(records, [], POLICY_TEXT)
-    assert drift.enrolled_busid is None
-    assert "not plugged in" in enrollment.drift_line(drift)
-
-
-def test_no_drift_when_the_enrolled_device_is_still_in_its_socket():
-    devices = _devices([{**NRF_RAW, "BusId": BUSID}])
-    records = _records(nrf=GUID)
-    assert enrollment.drifted(records, devices, POLICY_TEXT) == []
-
-
-def test_a_hardware_id_policy_cannot_drift():
-    """It was written against a model, and the model does not change when
-    the bus renumbers — so it is skipped rather than reported every boot."""
-    devices = _devices([POLY_RAW, NRF_RAW], HARDWARE_ID_POLICY)
-    records = _records(nrf=HARDWARE_ID_GUID)
-    assert enrollment.drifted(records, devices, HARDWARE_ID_POLICY) == []
-
-
-def test_a_recorded_guid_no_longer_in_the_policy_list_is_not_drift():
-    """Someone removed the rule outside this tool. Stale bookkeeping, not a
-    mis-aimed enrollment — and there is no socket left to warn about."""
-    devices = _devices([POLY_RAW, NRF_RAW], NO_POLICY)
-    records = _records(nrf=GUID)
-    assert enrollment.drifted(records, devices, NO_POLICY) == []
+def test_drift_functions_are_gone():
+    """P2-2: `drifted`/`drift_line`/`drift_dict` had no production caller --
+    every reference was a test. `doctor.classify()` is the live drift
+    reporter and covers three categories `drifted()` never would. Deleted,
+    not merely unreachable -- two drift implementations in a security-
+    critical module is how the wrong one gets wired later."""
+    assert not hasattr(enrollment, "drifted")
+    assert not hasattr(enrollment, "drift_line")
+    assert not hasattr(enrollment, "drift_dict")
+    assert not hasattr(enrollment, "Drift")
 
 
 # ── enrollment.adopt: one claimant per GUID ──────────────────────────────
