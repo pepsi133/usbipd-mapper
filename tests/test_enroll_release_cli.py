@@ -57,7 +57,8 @@ def isolated_config_dir(tmp_path, monkeypatch):
 
 @pytest.fixture
 def fake_usbipd(monkeypatch):
-    state = {"devices": [DEVICE_A, DEVICE_ASIX], "policy": POLICY_TEXT}
+    # module-level DEVICE_A/DEVICE_ASIX must stay pristine across tests.
+    state = {"devices": [dict(DEVICE_A), dict(DEVICE_ASIX)], "policy": POLICY_TEXT}
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: state["devices"])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: state["policy"])

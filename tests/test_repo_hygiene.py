@@ -1,4 +1,4 @@
-"""Repo-hygiene guards (BUILD.md "Repo hygiene", PHASE.md P2-1).
+"""Repo-hygiene guards (BUILD.md "Repo hygiene", PHASE.md P2-1, PHASE 4 task 1).
 
 This repo is public-destined and reads a predecessor archive that is not:
 ``docs/plan/`` and ``docs/evidence/`` there are dense with real serials,
@@ -7,10 +7,42 @@ hostnames and identifiers from that private plan, and cite it as
 that archive has repeatedly carried those citations across, including into
 user-facing refusal messages (P2-1) -- so this test pins the absence of the
 pattern over every tracked file, not just the ones a phase happened to touch.
+
+Phase 4 task 1: a real guest username/address (``host/vm.py``) and a real
+device serial (a test fixture) both reached committed history last phase,
+neither caught by the citation check above, because it only pins one known
+bad string. **A denylist of known-bad strings only ever catches what someone
+remembered to list** -- the same mistake ``config.py``'s old
+``_ALLOWED_MATCH_KEYS`` made sitting unused beside a two-entry denylist. The
+tests below invert it: assert what is *allowed* (an RFC 5737 IPv4 literal, a
+documented ``user@host`` placeholder), so an identifier nobody thought to
+list still fails for not matching the whitelist, rather than passing for not
+matching a list of things already seen.
+
+**What these checks do not, and structurally cannot, catch:**
+
+- A real hostname or device label that merely *looks* like a placeholder
+  (lowercase, hyphenated, e.g. the real guest's own name) is indistinguishable
+  from a fabricated one like ``lab-vm-01`` by shape alone -- same hole as a
+  serial with no reliable shape. It is caught here only when it appears
+  paired with a non-placeholder IP or username, which every real leak in this
+  repo's history so far has been.
+- Only the host half of a ``user@host`` string and bare IPv4 literals are
+  checked. A bare hostname with no ``user@`` prefix and no IP nearby (e.g. a
+  ``[[vm]] name = "..."`` label alone) is not scanned -- ``name`` is also a
+  free-text label on ``[[device]]``/``[[rule]]`` entries and on
+  ``pyproject.toml``'s ``authors``, so a blanket scan over every ``name =
+  "..."`` string would flag legitimate, non-hostname values (a device's
+  chosen label, the package author's real name) as false positives. Real
+  leak risk here rides on ``ssh``/``host_ip``, both covered below.
+- A serial number has no reliable shape at all (docs/MEASURED.md "Identity"
+  -- some are plain digits, some alphanumeric) and is not checked here by
+  design; nothing structural distinguishes a real one from a placeholder.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import subprocess
 from pathlib import Path
@@ -18,6 +50,45 @@ from pathlib import Path
 _FORBIDDEN_RE = re.compile(r"PLAN D\d|PLAN §|phase-\d")
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# RFC 5737 documentation ranges -- the only IPv4 space allowed in a tracked
+# file (BUILD.md "Repo hygiene": "Placeholders must look like placeholders:
+# ... 192.0.2.10 (RFC 5737 documentation range)").
+_RFC5737_NETWORKS = [
+    ipaddress.ip_network("192.0.2.0/24"),  # TEST-NET-1
+    ipaddress.ip_network("198.51.100.0/24"),  # TEST-NET-2
+    ipaddress.ip_network("203.0.113.0/24"),  # TEST-NET-3
+]
+# Obvious non-addresses this build's own source actually uses -- not a
+# growing denylist of real values seen in the wild, just the handful of
+# syntactically-IPv4-shaped strings that are never anyone's real address.
+_IPV4_EXEMPT_LITERALS = {"0.0.0.0"}
+
+_IPV4_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\.\d{1,3}){3})(?!\d)")
+
+# `user@host` -- deliberately not `\S+@\S+`: a canonical id like
+# `10c4:ea60@3-3` (common/identity.py's busid-keyed fallback form) also
+# contains an `@`, and a bare-digit local part like the `0000@nowhere` id
+# shape used in test fixtures is not a username. Requiring the local part to
+# start with a letter, and rejecting a match immediately preceded by `:`,
+# excludes both without a denylist of the id shapes themselves.
+_USER_HOST_RE = re.compile(r"(?<![:\w])([A-Za-z_][\w.+-]*)@([A-Za-z0-9][\w.-]*)")
+# The only local-part placeholder this build's own examples use. A real
+# username (the guest login in LOCAL.md, never this) fails this whitelist by
+# construction.
+_ALLOWED_USER_PLACEHOLDERS = {"user"}
+# Not a `user@host` example at all: docs/MEASURED.md describes
+# `common/identity.py`'s canonical-id *shape* in prose as "`vid_pid@busid`"
+# -- the literal field names, not example data -- which the regex below
+# can't tell apart from a real address by shape alone. Exempted by the exact
+# pair, not the citation-check pattern's denylist-of-strings-seen shape: this
+# is a fixed, load-bearing piece of the module's own vocabulary, not a
+# leaked value someone forgot to list.
+_NON_ADDRESS_USER_HOST_PAIRS = {("vid_pid", "busid")}
+# Lowercase, digits, hyphens only -- what `lab-vm-01` looks like. A real
+# hostname sharing this shape is the documented hole above; one that
+# doesn't (mixed case, underscores, a bare product/machine name) is caught.
+_HOSTNAME_PLACEHOLDER_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 
 
 def _tracked_files() -> list[Path]:
@@ -30,16 +101,81 @@ def _tracked_files() -> list[Path]:
     return [_REPO_ROOT / line for line in out.splitlines() if line]
 
 
-def test_no_private_predecessor_document_citations():
-    hits: list[str] = []
+def _iter_lines():
     for path in _tracked_files():
         if path == Path(__file__).resolve():
-            continue  # this file names the pattern itself
+            continue  # this file names the patterns it guards against
         try:
             text = path.read_text()
         except (UnicodeDecodeError, OSError):
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
-            if _FORBIDDEN_RE.search(line):
-                hits.append(f"{path.relative_to(_REPO_ROOT)}:{lineno}: {line.strip()}")
+            yield path, lineno, line
+
+
+def test_no_private_predecessor_document_citations():
+    hits: list[str] = []
+    for path, lineno, line in _iter_lines():
+        if _FORBIDDEN_RE.search(line):
+            hits.append(f"{path.relative_to(_REPO_ROOT)}:{lineno}: {line.strip()}")
     assert not hits, "private predecessor document citation(s) found:\n" + "\n".join(hits)
+
+
+def _classify_ipv4(candidate: str) -> str:
+    """``"rfc5737"`` / ``"other_ip"`` / ``"not_ip"`` for ``candidate``.
+
+    An octet over 255 (or any other shape a dotted-quad regex can match but
+    ``ipaddress`` rejects) is ``"not_ip"`` -- it was never a real address to
+    begin with, so it is out of scope for this check rather than a violation
+    of it (BUILD.md task 1: "or be an obvious non-address ... a version
+    string" -- a 4-dotted-number string that isn't a valid IPv4 at all is
+    exactly that case, structurally, with no denylist of specific strings
+    needed).
+    """
+    try:
+        ip = ipaddress.ip_address(candidate)
+    except ValueError:
+        return "not_ip"
+    return "rfc5737" if any(ip in net for net in _RFC5737_NETWORKS) else "other_ip"
+
+
+def test_ipv4_literals_are_in_documentation_ranges():
+    hits: list[str] = []
+    for path, lineno, line in _iter_lines():
+        for match in _IPV4_RE.finditer(line):
+            raw = match.group(1)
+            if raw in _IPV4_EXEMPT_LITERALS:
+                continue
+            if _classify_ipv4(raw) == "other_ip":
+                hits.append(
+                    f"{path.relative_to(_REPO_ROOT)}:{lineno}: IPv4 literal {raw!r} is not in an RFC 5737 "
+                    f"documentation range (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24): {line.strip()}"
+                )
+    assert not hits, "non-placeholder IPv4 literal(s) found:\n" + "\n".join(hits)
+
+
+def test_user_at_host_strings_use_documented_placeholders():
+    hits: list[str] = []
+    for path, lineno, line in _iter_lines():
+        for match in _USER_HOST_RE.finditer(line):
+            user, host = match.group(1), match.group(2)
+            if (user, host) in _NON_ADDRESS_USER_HOST_PAIRS:
+                continue
+            if user not in _ALLOWED_USER_PLACEHOLDERS:
+                hits.append(
+                    f"{path.relative_to(_REPO_ROOT)}:{lineno}: user@host local part {user!r} is not a "
+                    f"documented placeholder (only {sorted(_ALLOWED_USER_PLACEHOLDERS)}): {line.strip()}"
+                )
+                continue
+            kind = _classify_ipv4(host)
+            if kind == "other_ip":
+                hits.append(
+                    f"{path.relative_to(_REPO_ROOT)}:{lineno}: user@host {user}@{host} uses an IPv4 "
+                    f"address outside the RFC 5737 documentation ranges: {line.strip()}"
+                )
+            elif kind == "not_ip" and not _HOSTNAME_PLACEHOLDER_RE.match(host):
+                hits.append(
+                    f"{path.relative_to(_REPO_ROOT)}:{lineno}: user@host hostname {host!r} doesn't look "
+                    f"like a placeholder (lowercase letters, digits, hyphens, e.g. 'lab-vm-01'): {line.strip()}"
+                )
+    assert not hits, "non-placeholder user@host string(s) found:\n" + "\n".join(hits)
