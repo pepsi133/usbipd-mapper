@@ -157,10 +157,14 @@ def test_usage_error_reachable_via_unknown_subcommand(cfg):
 # ── exit 3: access_denied, uac_declined ─────────────────────────────────
 
 
+@pytest.mark.allow_hardware
 def test_access_denied_reachable_via_list_when_usbipd_refuses(cfg, monkeypatch):
     """The real ``_run``/``state`` parsing in ``host/usbipd.py`` -- only
     ``subprocess.run`` itself is faked, matching how it actually fails on a
-    real host (docs/MEASURED.md "Privilege boundary")."""
+    real host (docs/MEASURED.md "Privilege boundary"). ``allow_hardware``
+    (tests/conftest.py, PHASE.md phase 6.1 task 1): this test's whole point
+    is exercising the real ``_run``, with ``subprocess.run`` faked directly
+    below -- no real process is ever spawned."""
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(
         subprocess,
@@ -348,16 +352,21 @@ def test_state_error_reachable_via_history_on_a_handwritten_state_json(cfg, monk
     _assert_exit(code, out, 1, "state_error")
 
 
+@pytest.mark.allow_hardware
 def test_usbipd_not_found_reachable_via_list_with_no_usbipd_anywhere(cfg, monkeypatch):
     """No mocking of ``find_usbipd_exe`` itself -- only the two things it
     would otherwise find: ``PATH`` and the hardcoded Windows install path,
     which genuinely doesn't exist on this box (a POSIX ``Path`` with
-    backslashes is just a filename it never finds)."""
+    backslashes is just a filename it never finds). ``allow_hardware``
+    (tests/conftest.py, PHASE.md phase 6.1 task 1): the real
+    ``find_usbipd_exe`` never reaches a subprocess -- it only does a
+    filesystem/PATH check, which is the thing under test here."""
     monkeypatch.setattr(usbipd.shutil, "which", lambda name: None)
     code, out, _err = run(["--json", "list"])
     _assert_exit(code, out, 1, "usbipd_not_found")
 
 
+@pytest.mark.allow_hardware  # real `_run`, `subprocess.run` faked directly below -- see conftest.py
 def test_usbipd_call_failed_reachable_via_list_on_an_unparsed_failure(cfg, monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(
@@ -391,10 +400,14 @@ def test_usbip_call_failed_reachable_via_guest_list(cfg, monkeypatch):
     _assert_exit(code, out, 1, "usbip_call_failed")
 
 
+@pytest.mark.allow_hardware
 def test_ssh_failed_reachable_via_sync_with_a_missing_key_file(cfg, monkeypatch):
     """``ssh.run_in_guest`` is never mocked -- ``ssh`` itself is on ``PATH``
     on this box, so the real ``resolve_key`` check runs and fails on the
-    genuinely-missing key file, exactly as it would against a real host."""
+    genuinely-missing key file, exactly as it would against a real host.
+    ``allow_hardware`` (tests/conftest.py, PHASE.md phase 6.1 task 1): safe
+    because ``resolve_key`` raises before ``run_in_guest`` ever builds a
+    command line, let alone spawns ``ssh``."""
     _fake_usbipd(monkeypatch, [])
     (cfg / "config.toml").write_text(
         '[[vm]]\nname = "lab-vm-01"\nssh = "user@192.0.2.11"\nssh_key = "/nonexistent/key"\n'

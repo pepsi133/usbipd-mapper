@@ -1,5 +1,5 @@
 """Repo-hygiene guards (BUILD.md "Repo hygiene", PHASE.md P2-1, PHASE 4 task 1,
-PHASE 5 task 1).
+PHASE 5 task 1, PHASE 6.1 task 2).
 
 This repo is public-destined and reads a predecessor archive that is not:
 ``docs/plan/`` and ``docs/evidence/`` there are dense with real serials,
@@ -79,7 +79,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -306,3 +308,102 @@ def test_local_md_identifiers_are_absent_from_tracked_files():
             if value in line:
                 hits.append(f"{path.relative_to(_REPO_ROOT)}:{lineno}: contains {source} value {value!r}: {line.strip()}")
     assert not hits, "LOCAL.md-enumerated identifier(s) found in tracked files:\n" + "\n".join(hits)
+
+
+# ── PHASE 6.1 task 2: the same identifiers, scanned in commit messages ──────
+#
+# Four rounds of the guards above all scan tracked *file content* -- none
+# reads commit messages. Three commit messages on `main` carried real
+# identifiers and would have been published, and two of them were the
+# commits that *added* the hygiene guards above, because the messages
+# narrate the negative tests and quote the values they planted. A denylist
+# check over file content structurally cannot catch that: the value never
+# has to appear in a tracked file at all to reach `git log`.
+
+_RECORD_SEP = "\x1e"  # ASCII record separator -- not going to appear in a commit message
+_FIELD_SEP = "\x1f"  # ASCII unit separator, between the hash and the message
+
+
+def _commit_log_entries(repo_root: Path) -> list[tuple[str, str]]:
+    """``[(short_hash, full_message), ...]`` for every commit reachable from
+    ``HEAD`` in ``repo_root``. Custom separators, not newlines, because a
+    commit message is itself multi-line."""
+    out = subprocess.run(
+        ["git", "-C", str(repo_root), "log", f"--format=%h{_FIELD_SEP}%B{_RECORD_SEP}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    entries = []
+    for record in out.split(_RECORD_SEP):
+        record = record.strip("\n")
+        if not record:
+            continue
+        short_hash, _sep, message = record.partition(_FIELD_SEP)
+        entries.append((short_hash, message))
+    return entries
+
+
+def _identifier_hits_in_commit_messages(repo_root: Path, identifiers: list[tuple[str, str]]) -> list[str]:
+    hits: list[str] = []
+    for short_hash, message in _commit_log_entries(repo_root):
+        for value, source in identifiers:
+            if value in message:
+                hits.append(f"commit {short_hash}: contains {source} value {value!r}")
+    return hits
+
+
+def test_commit_messages_do_not_contain_local_md_identifiers():
+    """The check `test_local_md_identifiers_are_absent_from_tracked_files`
+    runs over every tracked file's content, run instead over every commit
+    message in this repository's history via ``git log --format=%B``. Same
+    skip behaviour as that test when ``LOCAL.md`` is absent: skip loudly,
+    never pass silently with nothing checked."""
+    if not _LOCAL_MD.exists():
+        pytest.skip(
+            "LOCAL.md is absent (fresh clone or CI) -- the commit-message "
+            "identifier guard has no input to check, so it is skipped, not "
+            "silently passed."
+        )
+
+    identifiers = _local_md_identifiers(_LOCAL_MD.read_text())
+    assert identifiers, "LOCAL.md exists but the guard extracted zero identifiers from it -- check its table shape hasn't changed"
+
+    hits = _identifier_hits_in_commit_messages(_REPO_ROOT, identifiers)
+    assert not hits, (
+        "LOCAL.md-enumerated identifier(s) found in commit message(s):\n"
+        + "\n".join(hits)
+        + "\n\nA commit message cannot be edited without rewriting history -- "
+        "fixing this before the first push is far cheaper than after."
+    )
+
+
+def test_commit_message_scan_catches_a_planted_identifier():
+    """Cannot plant a bad commit message on `main` to prove this fires --
+    that would require rewriting this repo's own history. Proven instead in
+    a throwaway repository under ``/tmp``: plant a commit whose message
+    contains a real ``LOCAL.md`` identifier, and show the scan above catches
+    it there. ``test_commit_messages_do_not_contain_local_md_identifiers``
+    above is what shows the real repo passes."""
+    if not _LOCAL_MD.exists():
+        pytest.skip("LOCAL.md is absent -- nothing to plant or check against")
+
+    identifiers = _local_md_identifiers(_LOCAL_MD.read_text())
+    assert identifiers, "LOCAL.md exists but the guard extracted zero identifiers from it -- check its table shape hasn't changed"
+    planted_value, planted_source = identifiers[0]
+
+    scratch = Path(tempfile.mkdtemp(prefix="usbipd-mapper-commit-scan-proof-"))
+    try:
+        run = lambda *args: subprocess.run(args, cwd=scratch, capture_output=True, text=True, check=True)  # noqa: E731
+        run("git", "init", "-q")
+        run("git", "config", "user.email", "test@example.invalid")
+        run("git", "config", "user.name", "test")
+        (scratch / "f.txt").write_text("hello\n")
+        run("git", "add", "f.txt")
+        run("git", "commit", "-q", "-m", f"planted commit citing {planted_source}: {planted_value}")
+
+        hits = _identifier_hits_in_commit_messages(scratch, identifiers)
+        assert hits, "the commit-message scan failed to catch a deliberately planted identifier in a scratch repo"
+        assert any(planted_value in hit for hit in hits)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)

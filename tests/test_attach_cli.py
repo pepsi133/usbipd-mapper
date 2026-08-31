@@ -78,6 +78,15 @@ def fake_usbipd(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: state["devices"])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: state["policy"])
+    # Every successful attach records a lease with a boot id (attach.py ->
+    # host/bootid.py), which is a real `powershell.exe` launch against
+    # whatever host this suite runs on -- unmocked, tests/conftest.py's
+    # hardware guard now catches it (phase 6.1 task 1 found this live: this
+    # fixture used to let it through for real on a WSL box with Windows
+    # interop). Mocked here, once, for every test that uses this fixture.
+    from usbipd_mapper.host import bootid
+
+    monkeypatch.setattr(bootid, "current_boot_id", lambda refresh=False: "BOOT-1")
     return state
 
 

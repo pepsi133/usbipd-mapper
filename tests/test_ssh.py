@@ -3,6 +3,13 @@
 Actually shelling out to ``ssh`` is impossible in CI, so ``subprocess.run`` is
 faked here — the contract under test is argv construction (key path,
 BatchMode, quoting) and the SSH-level-failure/timeout mapping.
+
+Tests that call ``ssh.run_in_guest`` directly are marked
+``@pytest.mark.allow_hardware`` (tests/conftest.py, PHASE.md phase 6.1 task
+1) to opt out of the suite-wide guard that replaces ``run_in_guest`` with a
+raising stand-in by default -- that is the function this file tests. Safe
+because each also fakes ``subprocess.run`` itself, so no real ``ssh``
+process is ever spawned even with the seam unpatched.
 """
 
 import subprocess
@@ -41,6 +48,7 @@ def fake_which(monkeypatch):
     monkeypatch.setattr(ssh.shutil, "which", lambda name: f"/usr/bin/{name}")
 
 
+@pytest.mark.allow_hardware
 def test_run_in_guest_builds_expected_argv(VM, tmp_path, monkeypatch):
     captured = {}
 
@@ -64,6 +72,7 @@ def test_run_in_guest_builds_expected_argv(VM, tmp_path, monkeypatch):
     assert argv[-1] == "usbipd-mapper --json attach 3-3"
 
 
+@pytest.mark.allow_hardware
 def test_run_in_guest_quotes_glob_shaped_tokens(VM, tmp_path, monkeypatch):
     """An unquoted glob fails under the guest's login shell rather than
     passing through untouched -- the reason every remote token is quoted."""
@@ -80,6 +89,7 @@ def test_run_in_guest_quotes_glob_shaped_tokens(VM, tmp_path, monkeypatch):
     assert remote_cmd == "ls '/dev/ttyUSB*'"
 
 
+@pytest.mark.allow_hardware
 def test_run_in_guest_leaves_tilde_paths_unquoted_for_expansion(VM, tmp_path, monkeypatch):
     captured = {}
 
@@ -94,6 +104,7 @@ def test_run_in_guest_leaves_tilde_paths_unquoted_for_expansion(VM, tmp_path, mo
     assert remote_cmd == "mkdir -p ~/.config/usbipd-mapper"
 
 
+@pytest.mark.allow_hardware
 def test_run_in_guest_passes_input_text(VM, tmp_path, monkeypatch):
     captured = {}
 
@@ -122,6 +133,7 @@ def test_ssh_failure_error_names_key_and_vm(VM):
     assert "Permission denied" in exc.message
 
 
+@pytest.mark.allow_hardware
 def test_run_in_guest_timeout_raises_ssh_error(VM, tmp_path, monkeypatch):
     def fake_run(argv, capture_output, text, timeout, input=None):
         raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
@@ -134,6 +146,7 @@ def test_run_in_guest_timeout_raises_ssh_error(VM, tmp_path, monkeypatch):
     assert VM.ssh_key in excinfo.value.message
 
 
+@pytest.mark.allow_hardware
 def test_windows_context_prefers_builtin_openssh(VM, tmp_path, monkeypatch):
     monkeypatch.setattr(ssh.Path, "exists", lambda self: True)
     win_info = context.RuntimeInfo(context=context.Context.WINDOWS, config_dir=tmp_path / "cfg")
@@ -202,6 +215,7 @@ def test_resolve_key_missing_file_names_path_field_and_context(tmp_path):
     assert exc.detail["field"] == "ssh_key_wsl"
 
 
+@pytest.mark.allow_hardware
 def test_run_in_guest_uses_the_context_specific_key(tmp_path, monkeypatch):
     wsl_key = make_key(tmp_path, "id_wsl")
     vm = vm_mod.VmConfig(
