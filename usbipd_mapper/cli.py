@@ -29,6 +29,7 @@ from .commands import list as list_cmd
 from .commands import match as match_cmd
 from .commands import name as name_cmd
 from .commands import release as release_cmd
+from .commands import status as status_cmd
 from .commands import sweep as sweep_cmd
 from .commands import sync as sync_cmd
 from .common import result
@@ -149,14 +150,7 @@ def dispatch(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, A
     if args.command == "status":
         if info.context is context.Context.GUEST:
             return guest_status_cmd.handle(args, info)
-        # Host status (leases/daemon state) is explicitly out of this phase
-        # (PHASE.md "Explicitly NOT in this phase") -- reachable exit code,
-        # not a silent AssertionError, since the subcommand exists in the
-        # CLI tree already.
-        raise errors.NotImplementedYetError(
-            "host 'status' is not implemented in this build — see PHASE.md",
-            detail={"command": "status"},
-        )
+        return status_cmd.handle(args, info)
     if args.command == "sweep":
         return sweep_cmd.handle(args, info)
     if args.command == "sync":
@@ -216,7 +210,10 @@ def render_human(command: str, envelope: dict[str, Any], ctx: context.Context) -
             print(detach_cmd.render(data))
         return
     if command == "status":
-        print(guest_status_cmd.render(data))
+        if ctx is context.Context.GUEST:
+            print(guest_status_cmd.render(data))
+        else:
+            print(status_cmd.render(data))
         return
     if command == "sweep":
         print(sweep_cmd.render(data))
