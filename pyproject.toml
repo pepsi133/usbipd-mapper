@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "usbipd-mapper"
+version = "0.0.1"
+description = "Named, rule-driven usbipd-win orchestration across a Windows host, WSL, and Hyper-V Linux guests."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Robert Żegleń" }]
+dependencies = ["tomlkit>=0.13"]
+
+[project.scripts]
+usbipd-mapper = "usbipd_mapper.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["usbipd_mapper*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

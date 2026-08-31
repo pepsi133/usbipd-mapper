@@ -1,0 +1,185 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from usbipd_mapper import cli, errors
+from usbipd_mapper.common import store as store_mod
+from usbipd_mapper.host import usbipd
+
+
+def run(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture
+def cfg(tmp_path, monkeypatch):
+    path = tmp_path / "cfg"
+    path.mkdir()
+    monkeypatch.setenv("USBIPD_MAPPER_CONFIG_DIR", str(path))
+    return path
+
+
+def _mock_host(monkeypatch, devices_raw, policy_text):
+    monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
+    monkeypatch.setattr(usbipd, "state", lambda exe: devices_raw)
+    monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: policy_text)
+
+
+CONSISTENT_GUID = "11111111-1111-1111-1111-111111111111"
+VACANT_GUID = "22222222-2222-2222-2222-222222222222"
+MISMATCH_GUID = "33333333-3333-3333-3333-333333333333"
+FOREIGN_GUID = "44444444-4444-4444-4444-444444444444"
+HW_GUID = "55555555-5555-5555-5555-555555555555"
+
+CP2102_CONSISTENT = {
+    "BusId": "3-3",
+    "ClientIPAddress": None,
+    "Description": "CP2102 USB to UART Bridge Controller",
+    "InstanceId": r"USB\VID_10C4&PID_EA60\0001",
+    "PersistedGuid": CONSISTENT_GUID,
+}
+NRF_NOW_ELSEWHERE = {
+    # Occupies the busid the mismatch policy was created for a *different*
+    # device -- this is the poly-headset-on-the-nRF's-socket shape.
+    "BusId": "10-1",
+    "ClientIPAddress": None,
+    "Description": "Poly headset",
+    "InstanceId": r"USB\VID_047F&PID_0000\5&AAAAAAAA&0&1",
+    "PersistedGuid": MISMATCH_GUID,
+}
+FOREIGN_DEVICE = {
+    "BusId": "7-1",
+    "ClientIPAddress": None,
+    "Description": "Some webcam nobody enrolled",
+    "InstanceId": r"USB\VID_0AAA&PID_0BBB\SERIALX",
+    "PersistedGuid": FOREIGN_GUID,
+}
+HW_COVERED_DEVICE = {
+    "BusId": "8-1",
+    "ClientIPAddress": None,
+    "Description": "Another FTDI",
+    "InstanceId": r"USB\VID_0403&PID_6001\OTHERSERIAL",
+    "PersistedGuid": HW_GUID,
+}
+
+POLICY_TEXT = (
+    "GUID                                  EFFECT  OPERATION  BUSID  VID:PID\n"
+    f"{CONSISTENT_GUID}  Allow   AutoBind   3-3\n"
+    f"{VACANT_GUID}  Allow   AutoBind   9-9\n"
+    f"{MISMATCH_GUID}  Allow   AutoBind   10-1\n"
+    f"{FOREIGN_GUID}  Allow   AutoBind   7-1\n"
+    f"{HW_GUID}  Allow   AutoBind          0403:6001\n"
+)
+
+
+def _seed_state(cfg_dir, records):
+    store_mod.save(cfg_dir / store_mod.STATE_FILENAME, store_mod.StateDoc(records=records))
+
+
+def test_doctor_classifies_all_five_categories(cfg, monkeypatch):
+    _mock_host(monkeypatch, [CP2102_CONSISTENT, NRF_NOW_ELSEWHERE, FOREIGN_DEVICE, HW_COVERED_DEVICE], POLICY_TEXT)
+    _seed_state(
+        cfg,
+        {
+            "10c4:ea60/0001": store_mod.HistoryRecord(
+                id="10c4:ea60/0001", first_seen="t0", last_seen="t0", policy_guid=CONSISTENT_GUID,
+                descriptions=["CP2102 USB to UART Bridge Controller"],
+            ),
+            "1915:521f/NRFTESTSERIAL1": store_mod.HistoryRecord(
+                id="1915:521f/NRFTESTSERIAL1", first_seen="t0", last_seen="t0", policy_guid=VACANT_GUID,
+                descriptions=["Nordic nRF52840"],
+            ),
+            "1915:5211/OLDSERIAL": store_mod.HistoryRecord(
+                id="1915:5211/OLDSERIAL", first_seen="t0", last_seen="t0", policy_guid=MISMATCH_GUID,
+                descriptions=["The original device enrolled at 10-1"],
+            ),
+            "0000:0000@nowhere": store_mod.HistoryRecord(
+                id="0000:0000@nowhere", first_seen="t0", last_seen="t0", policy_guid=None,
+                descriptions=["Ancient, unplugged, unenrolled"],
+            ),
+        },
+    )
+
+    code, out, _ = run(["--json", "doctor"])
+    assert code == 0
+    entries = json.loads(out)["data"]["inventory"]["entries"]
+    by_category = {}
+    for e in entries:
+        by_category.setdefault(e["category"], []).append(e)
+
+    assert by_category["consistent"][0]["id"] == "10c4:ea60/0001"
+
+    (vacant,) = by_category["drifted/vacant"]
+    assert vacant["enrolled_id"] == "1915:521f/NRFTESTSERIAL1"
+    assert vacant["busid"] == "9-9"
+
+    (mismatch,) = by_category["drifted/mismatch"]
+    assert mismatch["enrolled_id"] == "1915:5211/OLDSERIAL"
+    assert mismatch["occupant_description"] == "Poly headset"
+
+    foreign_busid = [e for e in by_category["foreign"] if e.get("busid") == "7-1"]
+    assert foreign_busid, "a busid-scoped policy with no state.json claimant must be foreign"
+
+    foreign_hw = [e for e in by_category["foreign"] if e.get("vid_pid") == "0403:6001"]
+    assert foreign_hw, "a --hardware-id rule was never created by this tool and is always foreign"
+
+    (orphaned,) = by_category["orphaned_record"]
+    assert orphaned["id"] == "0000:0000@nowhere"
+
+
+def test_doctor_human_output_shows_the_vacant_drift_line(cfg, monkeypatch):
+    _mock_host(monkeypatch, [], f"GUID  EFFECT  OPERATION  BUSID  VID:PID\n{VACANT_GUID}  Allow  AutoBind  9-9\n")
+    _seed_state(
+        cfg,
+        {
+            "1915:521f/NRFTESTSERIAL1": store_mod.HistoryRecord(
+                id="1915:521f/NRFTESTSERIAL1", first_seen="t0", last_seen="t0", policy_guid=VACANT_GUID,
+                descriptions=["Nordic nRF52840"],
+            ),
+        },
+    )
+    code, out, _ = run(["doctor"])
+    assert code == 0
+    assert "[WARN]" in out
+    assert "drifted/vacant" in out
+    assert "busid 9-9 is now empty" in out
+
+
+def test_doctor_reports_rejected_config_entries_without_failing(cfg, monkeypatch):
+    _mock_host(monkeypatch, [], "GUID  EFFECT  OPERATION  BUSID  VID:PID\n")
+    (cfg / "config.toml").write_text(
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\nmode = "permanent"\n'
+    )
+    code, out, _ = run(["--json", "doctor"])
+    assert code == 0
+    data = json.loads(out)["data"]
+    assert data["config"]["ok"] is False
+    (violation,) = data["config"]["rejected"]
+    assert violation["key"] == "mode"
+
+
+def test_doctor_still_works_when_usbipd_cannot_be_found(cfg, monkeypatch):
+    def missing(configured_path=None):
+        raise errors.UsbipdNotFoundError("usbipd.exe not found on PATH")
+
+    monkeypatch.setattr(usbipd, "find_usbipd_exe", missing)
+    code, out, _ = run(["--json", "doctor"])
+    assert code == 0
+    data = json.loads(out)["data"]
+    assert data["inventory"]["ok"] is False
+    assert "usbipd.exe" in data["inventory"]["error"]
+    assert data["context"]
+    assert data["config_dir"] == str(cfg)
+
+
+def test_doctor_empty_host_reports_nothing_to_do(cfg, monkeypatch):
+    _mock_host(monkeypatch, [], "GUID  EFFECT  OPERATION  BUSID  VID:PID\n")
+    code, out, _ = run(["--json", "doctor"])
+    assert code == 0
+    assert json.loads(out)["data"]["inventory"]["entries"] == []

@@ -1,0 +1,149 @@
+from pathlib import Path
+
+import pytest
+
+from usbipd_mapper import errors
+from usbipd_mapper.common import config, device, identity
+
+_NO_SUCH_FILE = Path("/no/such/usbipd-mapper-config-file.toml")
+
+
+def _dev(busid="3-3", vid="10c4", pid="ea60", serial="0001"):
+    return device.Device(
+        id=identity.canonical_id(vid, pid, serial, busid),
+        instance_id=rf"USB\VID_{vid.upper()}&PID_{pid.upper()}\{serial}",
+        busid=busid,
+        vid=vid,
+        pid=pid,
+        serial=serial,
+        description="CP2102 USB to UART Bridge Controller",
+        client_ip=None,
+        persisted_guid=None,
+        state="NotShared",
+        is_serial=identity.is_serial(serial),
+    )
+
+
+# ── find_device_name: non-negotiable 1's two allowed match shapes ───────────
+
+
+def test_find_device_name_matches_on_serial():
+    doc = config.load(_NO_SUCH_FILE)
+    doc["device"] = [{"name": "uart-bench-3v3", "match": {"vid_pid": "10c4:ea60", "serial": "0001"}}]
+    assert config.find_device_name(doc, _dev()) == "uart-bench-3v3"
+    assert config.find_device_name(doc, _dev(serial="0002")) is None
+
+
+def test_find_device_name_bare_vid_pid_matches_every_unit_of_the_model():
+    """Documented limitation: with no serial to discriminate, a bare
+    vid_pid match fires for every device of that model."""
+    doc = config.load(_NO_SUCH_FILE)
+    doc["device"] = [{"name": "some-cp2102", "match": {"vid_pid": "10c4:ea60"}}]
+    assert config.find_device_name(doc, _dev(serial="0001")) == "some-cp2102"
+    assert config.find_device_name(doc, _dev(serial="0002")) == "some-cp2102"
+
+
+def test_find_device_name_skips_an_entry_using_a_rejected_match_key():
+    """A legacy entry keyed on location/busid doesn't crash the lookup —
+    it just never matches (PHASE.md 0.8: list must keep working against a
+    config phase 0.5 hasn't rewritten yet)."""
+    doc = config.load(_NO_SUCH_FILE)
+    doc["device"] = [{"name": "legacy", "match": {"vid_pid": "10c4:ea60", "busid": "3-3"}}]
+    assert config.find_device_name(doc, _dev()) is None
+
+
+def test_find_device_name_missing_file_is_empty():
+    doc = config.load(_NO_SUCH_FILE)
+    assert config.find_device_name(doc, _dev()) is None
+
+
+# ── strict rejection (non-negotiable 6 / PHASE.md 0.6) ──────────────────────
+
+
+def test_validate_rejects_permanent_mode(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        'vm = "lab-vm-01"\nmode = "permanent"\n'
+    )
+    doc = config.load(path)
+    (violation,) = config.validate(doc)
+    assert violation.key == "mode"
+    assert "permanent" in violation.message
+
+
+def test_validate_rejects_location_match_key(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", location = "PCIROOT(0)"}\n')
+    doc = config.load(path)
+    (violation,) = config.validate(doc)
+    assert violation.key == "location"
+
+
+def test_validate_rejects_busid_match_key(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", busid = "3-3"}\nvm = "lab-vm-01"\n')
+    doc = config.load(path)
+    (violation,) = config.validate(doc)
+    assert violation.key == "busid"
+
+
+def test_validate_rejects_any_port_table(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[[port]]\nname = "bench-left"\nbusid = "3-3"\n')
+    doc = config.load(path)
+    (violation,) = config.validate(doc)
+    assert violation.table == "port"
+
+
+def test_validate_returns_every_violation_in_one_pass(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[port]]\nname = "bench-left"\nbusid = "3-3"\n\n'
+        '[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", location = "PCIROOT(0)"}\n\n'
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        'vm = "lab-vm-01"\nmode = "permanent"\n'
+    )
+    doc = config.load(path)
+    keys = {v.key for v in config.validate(doc)}
+    assert keys == {"port", "location", "mode"}
+
+
+def test_compliant_config_has_no_violations(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n\n'
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        'vm = "lab-vm-01"\nmode = "ttl"\n'
+    )
+    doc = config.load(path)
+    assert config.validate(doc) == []
+
+
+def test_assert_valid_raises_config_error_naming_key_file_and_remedy(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[[port]]\nname = "bench-left"\nbusid = "3-3"\n')
+    doc = config.load(path)
+    with pytest.raises(errors.ConfigError) as excinfo:
+        config.assert_valid(doc, path)
+    assert str(path) in excinfo.value.message
+    assert excinfo.value.exit_code == 9
+    assert excinfo.value.detail["file"] == str(path)
+    assert len(excinfo.value.detail["violations"]) == 1
+
+
+def test_load_strict_raises_on_a_bad_scratch_config(tmp_path):
+    """PHASE.md acceptance 4: exercised against a scratch --config-dir, not
+    the live host config — see docs/IMPLEMENTATION-NOTES.md for why `list`/
+    `doctor` themselves tolerate a bad config rather than raising this."""
+    path = tmp_path / "config.toml"
+    path.write_text('[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\nmode = "permanent"\n')
+    with pytest.raises(errors.ConfigError):
+        config.load_strict(path)
+
+
+def test_load_strict_passes_a_compliant_scratch_config(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n')
+    doc = config.load_strict(path)
+    assert config.find_device_name(doc, _dev()) == "d1"

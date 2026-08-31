@@ -1,0 +1,127 @@
+"""Argparse tree, dispatch, and ``--json``/exit-code handling.
+
+Phase 0 declares only the commands it implements — ``list`` and ``doctor``.
+The full v1 CLI surface (enroll, release, attach, detach, sweep, status,
+history, match, name, the guest client, sync) is explicitly out of scope for
+this phase (PHASE.md "Explicitly NOT in this phase") and is added, command by
+command, as each one's phase lands.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Any, Sequence
+
+from . import context, errors
+from .commands import doctor as doctor_cmd
+from .commands import list as list_cmd
+from .common import result
+
+
+class CLIParser(argparse.ArgumentParser):
+    """Raises instead of exiting on a parse error, so main() controls output.
+
+    Left to itself, argparse prints a usage message and calls ``sys.exit(2)``
+    directly — bypassing the JSON error envelope required in ``--json``
+    mode. Capturing the usage text in ``detail`` lets human-mode still show
+    it (see ``_emit_error``).
+    """
+
+    def error(self, message: str) -> None:  # noqa: D102 - argparse override
+        raise errors.UsageError(message, detail={"usage": self.format_usage().strip()})
+
+
+def build_parser() -> CLIParser:
+    parser = CLIParser(
+        prog="usbipd-mapper",
+        description="Named, rule-driven usbipd-win orchestration.",
+    )
+    parser.add_argument("--json", action="store_true", help="emit one JSON object on stdout, nothing else")
+    parser.add_argument("--config-dir", metavar="DIR", help="override the resolved config directory")
+    parser.add_argument("-v", "--verbose", action="count", default=0, help="increase diagnostic verbosity (stderr)")
+
+    subparsers = parser.add_subparsers(dest="command", metavar="<command>")
+    subparsers.required = True
+
+    subparsers.add_parser("list", help="list every device usbipd currently reports")
+    subparsers.add_parser("doctor", help="inventory the host and report enrollment drift")
+
+    return parser
+
+
+def dispatch(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any]:
+    if args.command == "list":
+        return list_cmd.handle(args, info)
+    if args.command == "doctor":
+        return doctor_cmd.handle(args, info)
+    raise AssertionError(f"unhandled command: {args.command!r}")  # pragma: no cover - argparse restricts choices
+
+
+def render_human(command: str, envelope: dict[str, Any]) -> None:
+    """Human-readable rendering for successful envelopes. Failures never
+    reach here — they're rendered by ``_emit_error``."""
+    data = envelope["data"]
+    if command == "list":
+        if not data["devices"]:
+            print("no devices reported")
+        else:
+            print(list_cmd.render_table(data["devices"]))
+        return
+    if command == "doctor":
+        print(doctor_cmd.render(data))
+        return
+    raise AssertionError(f"unhandled command: {command!r}")  # pragma: no cover
+
+
+def _emit_error(json_mode: bool, command: str | None, exc: errors.UsbipdMapperError) -> int:
+    envelope = result.err(command or "usbipd-mapper", exc.code, exc.message, exc.detail)
+    if json_mode:
+        print(result.dump(envelope))
+    else:
+        usage = exc.detail.get("usage")
+        if usage:
+            print(usage, file=sys.stderr)
+        print(f"error: {exc.message}", file=sys.stderr)
+    return exc.exit_code
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Cheap pre-scan: a parse error can happen before argparse ever assigns
+    # args.json, but the contract still requires JSON-shaped output for it.
+    json_mode = "--json" in argv
+
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except errors.UsageError as exc:
+        return _emit_error(json_mode, None, exc)
+    except SystemExit as exc:
+        # -h/--help already printed its own output and wants this exit code.
+        return exc.code if isinstance(exc.code, int) else 0
+
+    json_mode = args.json
+
+    try:
+        info = context.resolve(args.config_dir)
+        envelope = dispatch(args, info)
+    except errors.UsbipdMapperError as exc:
+        return _emit_error(json_mode, args.command, exc)
+    except Exception as exc:  # noqa: BLE001 - last-resort, still contract-shaped
+        return _emit_error(json_mode, args.command, errors.UsbipdMapperError(str(exc)))
+
+    if json_mode:
+        print(result.dump(envelope))
+    else:
+        render_human(args.command, envelope)
+        # Warnings ride the JSON envelope's "warnings" list unconditionally;
+        # in human mode nothing has printed them until now. stderr, not
+        # stdout, so nothing that matches stdout output exactly is disturbed.
+        for warning in envelope.get("warnings", []):
+            print(f"warning: {warning}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

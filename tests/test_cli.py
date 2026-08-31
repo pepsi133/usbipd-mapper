@@ -1,0 +1,57 @@
+import contextlib
+import io
+import json
+import subprocess
+import sys
+
+import pytest
+
+from usbipd_mapper import cli
+
+
+def run(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def isolated_config_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("USBIPD_MAPPER_CONFIG_DIR", str(tmp_path / "cfg"))
+
+
+def test_json_bogus_command_is_usage_error():
+    code, out, err = run(["--json", "bogus"])
+    assert code == 2
+    envelope = json.loads(out)  # must parse: nothing else was written to stdout
+    assert envelope["ok"] is False
+    assert envelope["error"]["code"] == "usage_error"
+    assert err == ""
+
+
+def test_no_command_is_usage_error():
+    code, out, _ = run(["--json"])
+    assert code == 2
+    assert json.loads(out)["error"]["code"] == "usage_error"
+
+
+def test_human_mode_usage_error_goes_to_stderr_not_stdout():
+    code, out, err = run(["bogus"])
+    assert code == 2
+    assert out == ""
+    assert "error:" in err
+
+
+def test_subprocess_json_bogus_command_parses_and_exits_2():
+    """End-to-end acceptance: the console-script entry point behaves the
+    same as the in-process call above."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "usbipd_mapper", "--json", "bogus"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2
+    envelope = json.loads(proc.stdout)
+    assert envelope["ok"] is False
+    assert envelope["error"]["code"] == "usage_error"
