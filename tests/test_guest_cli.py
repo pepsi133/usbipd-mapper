@@ -50,6 +50,10 @@ def guest_context(tmp_path, monkeypatch):
     # has whatever this tool just attached, so it doesn't interfere with the
     # roundtrip below. test_guest_attached.py covers reconcile itself.
     monkeypatch.setattr(sysfs, "device_present", lambda vid, pid, serial: True)
+    # guest.attached.live_imports (PHASE.md task 2, the adopt path) shells
+    # out to `usbip port` for real if not stubbed — no foreign imports by
+    # default; test_adopts_a_device_the_host_attached below overrides this.
+    monkeypatch.setattr(usbip, "imported_local_busids", lambda: {})
     return config_dir
 
 
@@ -174,6 +178,46 @@ def test_human_status_output_lists_dev_nodes(monkeypatch):
     assert code == 0
     assert "3-3  port 00" in out
     assert "/dev/ttyUSB0" in out
+
+
+def test_adopts_a_device_the_host_attached_and_it_is_detachable(monkeypatch):
+    """PHASE.md task 2 / phase 5 acceptance item 3: a device attached from
+    the host (never through `guest attach`, so attached.json never got an
+    entry for it) must still show up in `guest status` and be detachable by
+    `guest detach` -- resolved by canonical id, the same as any other
+    tracked entry, via guest.attached.reconcile's adopt path."""
+    monkeypatch.setattr(usbip, "imported_local_busids", lambda: {"07": "1-9"})
+    monkeypatch.setattr(sysfs, "device_at", lambda local_busid: ("10c4", "ea60", "0001") if local_busid == "1-9" else None)
+
+    code, out, _ = run(["--json", "status"])
+    assert code == 0
+    envelope = json.loads(out)
+    rows = envelope["data"]["attached"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["id"] == "10c4:ea60/0001"
+    assert row["port"] == "07"
+    assert row["busid"] is None
+    assert row["adopted"] is True
+    assert any("adopted" in w for w in envelope["warnings"])
+
+    detach_calls = []
+
+    def fake_detach(port):
+        detach_calls.append(port)
+        # A real `usbip detach` removes the kernel's import -- simulate that
+        # so the next `imported_local_busids()` call agrees, the same way a
+        # real reboot/detach would stop reporting the port.
+        monkeypatch.setattr(usbip, "imported_local_busids", lambda: {})
+
+    monkeypatch.setattr(usbip, "detach", fake_detach)
+    code, out, _ = run(["--json", "detach", "10c4:ea60/0001"])
+    assert code == 0
+    assert detach_calls == ["07"]
+    assert json.loads(out)["data"]["detached"] == [{"id": "10c4:ea60/0001", "busid": None, "port": "07"}]
+
+    code, out, _ = run(["--json", "status"])
+    assert json.loads(out)["data"]["attached"] == []
 
 
 def test_doctor_reports_guest_checks(monkeypatch):

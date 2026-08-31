@@ -26,7 +26,9 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         raise errors.UsageError("missing selector (or pass --all)")
 
     attached_path = info.config_dir / attached.ATTACHED_FILENAME
-    entries, stale = attached.reconcile(attached.load(attached_path), sysfs.device_present)
+    entries, stale, adopted = attached.reconcile(
+        attached.load(attached_path), sysfs.device_present, attached.live_imports
+    )
 
     warnings: list[str] = []
     if stale:
@@ -34,6 +36,11 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
             f"cleared {len(stale)} stale attached.json entr{'y' if len(stale) == 1 else 'ies'} the "
             "kernel no longer has a matching device for: "
             + ", ".join(f"{e.busid} (port {e.port})" for e in stale)
+        )
+    if adopted:
+        warnings.append(
+            f"adopted {len(adopted)} import{'s' if len(adopted) != 1 else ''} this tool didn't "
+            "attach itself, now detachable by id: " + ", ".join(f"{e.id} (port {e.port})" for e in adopted)
         )
 
     if args.all:

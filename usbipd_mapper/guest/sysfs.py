@@ -124,6 +124,27 @@ def device_present(vid: str, pid: str, serial: str | None) -> bool:
     return False
 
 
+def device_at(local_busid: str) -> tuple[str, str, str | None] | None:
+    """``(vid, pid, serial)`` read directly from
+    ``/sys/bus/usb/devices/<local_busid>/``, or ``None`` if nothing is
+    enumerated there.
+
+    Used by ``guest.attached.live_imports`` (PHASE.md task 2, the adopt
+    path): ``usbip port`` prints a local busid pointer (e.g. ``"1-1 ->
+    ..."``) alongside a vendor/product line docs/MEASURED.md calls
+    unreliable. This reads the identity straight from that busid's own
+    sysfs attributes instead of trusting anything ``usbip port`` printed —
+    the same authority :func:`device_present` already relies on, just
+    looked up by busid rather than by vid/pid/serial.
+    """
+    dev_dir = USB_DEVICES_ROOT / local_busid
+    vid = _read(dev_dir / "idVendor")
+    pid = _read(dev_dir / "idProduct")
+    if not vid or not pid:
+        return None
+    return vid, pid, _read(dev_dir / "serial") or None
+
+
 def find_dev_nodes(vid: str, pid: str, serial: str | None) -> list[DevNode]:
     """Every ``/dev`` node (one per interface) for the first currently
     attached device matching ``vid``/``pid``/``serial``.

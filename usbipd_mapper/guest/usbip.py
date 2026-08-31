@@ -41,6 +41,7 @@ _SUDO_PASSWORD_NEEDED = "a password is required"
 _HEADER_RE = re.compile(r"^\s*(\S+):\s(.+?)\s\(([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\)\s*$")
 _INSTANCE_ID_RE = re.compile(r"^USB\\VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})\\(.*)$")
 _PORT_RE = re.compile(r"^Port (\d+):")
+_LOCAL_BUSID_RE = re.compile(r"^\s*(\d+-\d+)\s*->")
 
 
 def find_usbip_binary() -> Path:
@@ -183,6 +184,36 @@ def ports_in_use() -> set[str]:
     """
     raw = _run_privileged(["port"])
     return {m.group(1) for line in raw.splitlines() if (m := _PORT_RE.match(line))}
+
+
+def imported_local_busids() -> dict[str, str]:
+    """``{port: local_busid}`` for every currently-imported vhci device,
+    e.g. ``{"00": "1-1"}``.
+
+    PHASE.md task 2 (``guest.attached``'s adopt path): only the ``Port NN:``
+    header (already trusted — :func:`ports_in_use`) and the local-busid line
+    beneath it (``"1-1 -> unknown host, remote port and remote busid"``) are
+    read. The vendor/product line above that is never parsed here — that is
+    exactly the device-identity text docs/MEASURED.md calls unreliable. The
+    local busid is used only as a pointer into sysfs
+    (``guest.sysfs.device_at``), which re-derives vid/pid/serial
+    independently.
+    """
+    raw = _run_privileged(["port"])
+    result: dict[str, str] = {}
+    current_port: str | None = None
+    for line in raw.splitlines():
+        header = _PORT_RE.match(line)
+        if header:
+            current_port = header.group(1)
+            continue
+        if current_port is None:
+            continue
+        local = _LOCAL_BUSID_RE.match(line)
+        if local:
+            result[current_port] = local.group(1)
+            current_port = None  # one local-busid line per port block
+    return result
 
 
 def attach(host_ip: str, busid: str, port_poll_timeout: float = 3.0) -> str:

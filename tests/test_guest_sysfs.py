@@ -165,3 +165,27 @@ def test_device_present_false_when_nothing_matches(tmp_path, monkeypatch):
 def test_device_present_false_when_root_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(sysfs, "USB_DEVICES_ROOT", tmp_path / "no-such-dir")
     assert sysfs.device_present("10c4", "ea60", "0001") is False
+
+
+def test_device_at_reads_identity_by_local_busid(tmp_path, monkeypatch):
+    """PHASE.md task 2 (guest.attached's adopt path): identity is read
+    straight from the busid's own sysfs attributes, not from anything
+    `usbip port` printed about it."""
+    root = tmp_path / "sys-bus-usb-devices"
+    _make_device(root, "1-9", "10c4", "ea60", "0001")
+    monkeypatch.setattr(sysfs, "USB_DEVICES_ROOT", root)
+
+    assert sysfs.device_at("1-9") == ("10c4", "ea60", "0001")
+
+
+def test_device_at_none_when_no_serial(tmp_path, monkeypatch):
+    root = tmp_path / "sys-bus-usb-devices"
+    _make_device(root, "1-9", "0403", "6001", None)
+    monkeypatch.setattr(sysfs, "USB_DEVICES_ROOT", root)
+
+    assert sysfs.device_at("1-9") == ("0403", "6001", None)
+
+
+def test_device_at_none_when_busid_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(sysfs, "USB_DEVICES_ROOT", tmp_path / "no-such-dir")
+    assert sysfs.device_at("1-9") is None

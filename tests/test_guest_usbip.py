@@ -86,6 +86,19 @@ def test_ports_in_use_empty(monkeypatch):
     assert usbip.ports_in_use() == set()
 
 
+def test_imported_local_busids_reads_the_pointer_line_only(monkeypatch):
+    """PHASE.md task 2: only the Port NN: header and the local-busid pointer
+    beneath it are read -- never the vendor/product line above it, which is
+    the device-identity text docs/MEASURED.md calls unreliable."""
+    monkeypatch.setattr(usbip, "_run_privileged", lambda args: PORT_OUTPUT_TWO)
+    assert usbip.imported_local_busids() == {"00": "1-1", "01": "1-2"}
+
+
+def test_imported_local_busids_empty(monkeypatch):
+    monkeypatch.setattr(usbip, "_run_privileged", lambda args: PORT_OUTPUT_NONE)
+    assert usbip.imported_local_busids() == {}
+
+
 def test_attach_diffs_ports_to_find_the_new_one(monkeypatch):
     # before: nothing attached; after the (mocked) attach call: port 00 in use.
     calls = {"n": 0}
