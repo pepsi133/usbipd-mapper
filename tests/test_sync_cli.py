@@ -171,7 +171,7 @@ def test_sync_rejects_when_config_is_strictly_invalid(tmp_path, monkeypatch, fak
     cfg = tmp_path / "cfg"
     monkeypatch.setenv("USBIPD_MAPPER_CONFIG_DIR", str(cfg))
     cfg.mkdir(parents=True, exist_ok=True)
-    (cfg / "config.toml").write_text('[[rule]]\nname = "bad"\nmatch = { vid_pid = "10c4:ea60" }\nmode = "permanent"\n')
+    (cfg / "config.toml").write_text('[[rule]]\nname = "bad"\nmatch = { vid_pid = "10c4:ea60" }\nmode = "until_reboot"\n')
     code, out, err = run(["--json", "sync"])
     assert code == 9
     assert json.loads(out)["error"]["code"] == "config_rejected"

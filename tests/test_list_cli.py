@@ -80,7 +80,7 @@ def test_list_degrades_gracefully_on_a_rejected_config(tmp_path, fake_host, monk
     cfg.mkdir()
     monkeypatch.setenv("USBIPD_MAPPER_CONFIG_DIR", str(cfg))
     (cfg / "config.toml").write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\nmode = "permanent"\n'
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\nmode = "until_reboot"\n'
     )
 
     code, out, _ = run(["--json", "list"])

@@ -156,7 +156,7 @@ def test_doctor_human_output_shows_the_vacant_drift_line(cfg, monkeypatch):
 def test_doctor_reports_rejected_config_entries_without_failing(cfg, monkeypatch):
     _mock_host(monkeypatch, [], "GUID  EFFECT  OPERATION  BUSID  VID:PID\n")
     (cfg / "config.toml").write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\nmode = "permanent"\n'
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\nmode = "until_reboot"\n'
     )
     code, out, _ = run(["--json", "doctor"])
     assert code == 0

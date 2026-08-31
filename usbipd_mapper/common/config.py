@@ -7,12 +7,14 @@ Two rules, because ``config.toml`` and ``state.json`` have different
 authors. ``state.json`` (common/store.py) is a machine record, preserved
 leniently. ``config.toml`` is human intent: :func:`validate` rejects
 anything this build does not support, at load, rather than silently
-tolerating it. In particular ``mode = "permanent"`` is daemon-only and this
-build has no daemon, so tolerating it would leave an operator believing a
-mapping is live when nothing will ever act on it; and a rule or a device
-match keyed on ``location`` or ``busid`` is rejected because an address is
-never persisted as identity (non-negotiable 1) — a match may only use a real
-serial, or a bare ``vid_pid``.
+tolerating it. In particular a ``[[rule]]``'s ``mode`` may only be
+``"permanent"`` or ``"ttl"`` (``common/leases.py``, PHASE.md task 4) — the
+archive's ``until_reboot``/``once`` modes existed only to tell a daemon
+whether to re-attach a lease on its own, and this build has no daemon, so
+they are rejected rather than accepted and left inert; and a rule or a
+device match keyed on ``location`` or ``busid`` is rejected because an
+address is never persisted as identity (non-negotiable 1) — a match may
+only use a real serial, or a bare ``vid_pid``.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from typing import Any
 import tomlkit
 
 from .. import errors
+from . import leases as leases_mod
 from .device import Device
 from .identity import is_serial
 
@@ -183,37 +186,51 @@ def validate(doc: tomlkit.TOMLDocument) -> list[Rejection]:
         name = entry.get("name")
         rejections.extend(_check_entry_keys("rule", name, entry, _ALLOWED_RULE_KEYS))
         rejections.extend(_check_match_table("rule", name, dict(entry.get("match", {}))))
-        if "mode" in entry:
-            # No scheduling mode is implemented in this build -- leases,
-            # `sweep`, and `--ttl` are phase 5, and there is no daemon to
-            # ever act on `mode = "permanent"` either (non-negotiable 6).
-            # Accepting a mode nothing acts on, or recommending one that
-            # doesn't exist yet, leaves an operator believing a mapping is
-            # live when it never will be -- reject every mode value until
-            # its implementing phase lands and re-opens it.
-            where = f"[[rule]] {name!r}" if name else "[[rule]]"
+        where = f"[[rule]] {name!r}" if name else "[[rule]]"
+        mode = entry.get("mode")
+        if mode is not None and mode not in leases_mod.MODES:
+            # Whitelist, not "not one of the two I thought of" -- the
+            # archive had two more modes (`until_reboot`/`once`) whose only
+            # reason to exist was telling a daemon whether to re-attach a
+            # lease on its own; there is no daemon in this build (PHASE.md
+            # "Explicitly NOT in this phase") and no plan to add one that
+            # would act on them, so they are rejected the same as a typo,
+            # not silently accepted and left inert (non-negotiable 6: "do
+            # not accept a config value nothing implements yet").
             rejections.append(
                 Rejection(
                     "rule",
                     "mode",
-                    f"{where} sets mode = {entry.get('mode')!r}, but no scheduling mode is implemented "
-                    "in this build -- a rule with no mode line is enrolled on demand, which is the only "
-                    "behaviour this build has. Remove the mode line.",
+                    f"{where} sets mode = {mode!r}, which is not a supported mode -- only "
+                    f"{sorted(leases_mod.MODES)} are. A rule with no mode line defaults to a permanent "
+                    "lease (attached with no expiry) unless --ttl is given on the command line. Fix the "
+                    "mode value, or remove the mode line.",
                 )
             )
-        if "ttl" in entry:
-            # Same reasoning as `mode` above -- leases, `sweep`, and `--ttl`
-            # are phase 5, and a `ttl` line with no daemon or lease engine to
-            # read it would leave an operator believing a mapping expires
-            # when nothing in this build ever schedules that expiry. Reject
-            # until phase 5 re-opens it.
-            where = f"[[rule]] {name!r}" if name else "[[rule]]"
+        elif mode == leases_mod.MODE_TTL and not leases_mod.is_duration(entry.get("ttl")):
+            # `ttl` is mandatory once `mode = "ttl"` is chosen -- `attach`
+            # has nothing to fall back to (leases.compute_expiry raises on
+            # exactly this), so catching it at config load names the file
+            # and the fix instead of surfacing as an `attach`-time crash.
             rejections.append(
                 Rejection(
                     "rule",
                     "ttl",
-                    f"{where} sets ttl = {entry.get('ttl')!r}, but leases are phase 5 and nothing in "
-                    "this build ever acts on a ttl -- remove the ttl line.",
+                    f"{where} sets mode = \"ttl\" but ttl = {entry.get('ttl')!r} is missing or not a "
+                    f"duration -- {leases_mod.DURATION_HINT}.",
+                )
+            )
+        elif mode != leases_mod.MODE_TTL and "ttl" in entry:
+            # A `ttl` line only means something paired with `mode = "ttl"` --
+            # accepting it alone would silently do nothing, which non-
+            # negotiable 6 forbids just as much as accepting an unsupported
+            # mode would.
+            rejections.append(
+                Rejection(
+                    "rule",
+                    "ttl",
+                    f"{where} sets ttl = {entry.get('ttl')!r} but not mode = \"ttl\" -- a ttl line only "
+                    'takes effect paired with mode = "ttl". Add the mode line, or remove ttl.',
                 )
             )
 

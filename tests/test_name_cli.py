@@ -87,7 +87,7 @@ def test_name_preserves_comments_and_alignment(cfg, fake_host):
 
 
 def test_name_refuses_a_rejected_config_with_no_partial_write(cfg, fake_host):
-    bad = "[[rule]]\nname = \"r1\"\nmatch = {vid_pid = \"10c4:ea60\", serial = \"0001\"}\nmode = \"permanent\"\n"
+    bad = "[[rule]]\nname = \"r1\"\nmatch = {vid_pid = \"10c4:ea60\", serial = \"0001\"}\nmode = \"until_reboot\"\n"
     (cfg / "config.toml").write_text(bad)
     code, out, _ = run(["--json", "name", "3-3", "bench-3v3"])
     envelope = json.loads(out)

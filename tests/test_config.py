@@ -60,16 +60,64 @@ def test_find_device_name_missing_file_is_empty():
 # ── strict rejection (non-negotiable 6 / PHASE.md 0.6) ──────────────────────
 
 
-def test_validate_rejects_permanent_mode(tmp_path):
+def test_validate_rejects_a_mode_this_build_never_implemented(tmp_path):
+    """PHASE 5 task 4 re-opened `mode`/`ttl`, but only for the two modes this
+    build can act on (`permanent`, `ttl`) -- the archive's `until_reboot`/
+    `once` existed only to tell a daemon whether to re-attach a lease on its
+    own, and there is no daemon here."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        'vm = "lab-vm-01"\nmode = "until_reboot"\n'
+    )
+    doc = config.load(path)
+    (violation,) = config.validate(doc)
+    assert violation.key == "mode"
+    assert "until_reboot" in violation.message
+
+
+def test_validate_accepts_permanent_mode(tmp_path):
+    """PHASE 5 task 4: `mode`/`ttl` are re-opened -- `permanent` (no `ttl`
+    needed) is one of the two modes this build implements."""
     path = tmp_path / "config.toml"
     path.write_text(
         '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nmode = "permanent"\n'
     )
     doc = config.load(path)
+    assert config.validate(doc) == []
+
+
+def test_validate_accepts_ttl_mode_with_a_valid_ttl(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        'vm = "lab-vm-01"\nmode = "ttl"\nttl = "2h"\n'
+    )
+    doc = config.load(path)
+    assert config.validate(doc) == []
+
+
+def test_validate_rejects_ttl_mode_with_no_ttl(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        'vm = "lab-vm-01"\nmode = "ttl"\n'
+    )
+    doc = config.load(path)
     (violation,) = config.validate(doc)
-    assert violation.key == "mode"
-    assert "permanent" in violation.message
+    assert violation.key == "ttl"
+
+
+def test_validate_rejects_ttl_mode_with_a_malformed_ttl(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        'vm = "lab-vm-01"\nmode = "ttl"\nttl = "10"\n'
+    )
+    doc = config.load(path)
+    (violation,) = config.validate(doc)
+    assert violation.key == "ttl"
 
 
 def test_validate_rejects_location_match_key(tmp_path):
@@ -102,7 +150,7 @@ def test_validate_returns_every_violation_in_one_pass(tmp_path):
         '[[port]]\nname = "bench-left"\nbusid = "3-3"\n\n'
         '[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", location = "PCIROOT(0)"}\n\n'
         '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
-        'vm = "lab-vm-01"\nmode = "permanent"\n'
+        'vm = "lab-vm-01"\nmode = "until_reboot"\n'
     )
     doc = config.load(path)
     keys = {v.key for v in config.validate(doc)}
@@ -180,19 +228,6 @@ def test_validate_rejects_unknown_key_in_known_table(tmp_path):
     assert violation.key == "nikcname"
 
 
-def test_validate_rejects_any_mode_value(tmp_path):
-    """No scheduling mode is implemented yet, so a rule that sets one -- even
-    "ttl" -- is rejected rather than silently accepted and never acted on."""
-    path = tmp_path / "config.toml"
-    path.write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
-        'vm = "lab-vm-01"\nmode = "ttl"\n'
-    )
-    doc = config.load(path)
-    (violation,) = config.validate(doc)
-    assert violation.key == "mode"
-    assert "ttl" in violation.message
-
 
 def test_validate_rejects_ttl(tmp_path):
     """PHASE.md 0.5 task 1: `ttl = "30m"` validated at exit 0 while `mode =
@@ -218,19 +253,19 @@ def test_validate_rejects_empty_port_table(tmp_path):
     assert violation.table == "port"
 
 
-def test_permanent_rejection_message_does_not_recommend_ttl(tmp_path):
-    """The old message told the operator to switch to mode = "ttl", which
-    validates and then does nothing -- following the tool's own advice must
-    not produce an inert config."""
+def test_unsupported_mode_rejection_names_the_supported_values(tmp_path):
+    """Non-negotiable 6: no error message may recommend a value that is not
+    yet implemented -- the message must name the two modes this build can
+    actually act on, not one this build still rejects."""
     path = tmp_path / "config.toml"
     path.write_text(
         '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
-        'vm = "lab-vm-01"\nmode = "permanent"\n'
+        'vm = "lab-vm-01"\nmode = "once"\n'
     )
     doc = config.load(path)
     (violation,) = config.validate(doc)
-    assert 'mode = "ttl"' not in violation.message
-    assert "no mode line is enrolled on demand" in violation.message
+    assert "'permanent', 'ttl'" in violation.message
+    assert "once" in violation.message
 
 
 def test_assert_valid_raises_config_error_naming_key_file_and_remedy(tmp_path):
@@ -250,7 +285,7 @@ def test_load_strict_raises_on_a_bad_scratch_config(tmp_path):
     the live host config — see docs/IMPLEMENTATION-NOTES.md for why `list`/
     `doctor` themselves tolerate a bad config rather than raising this."""
     path = tmp_path / "config.toml"
-    path.write_text('[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\nmode = "permanent"\n')
+    path.write_text('[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\nmode = "until_reboot"\n')
     with pytest.raises(errors.ConfigError):
         config.load_strict(path)
 

@@ -5,9 +5,10 @@ boundaries mocked here — actually shelling out to ``powershell.exe``/UAC or
 ``ssh`` is impossible in CI. ``vm.is_reachable`` is mocked too: it is a real
 TCP probe in production and this suite never opens a socket.
 
-No ``--yes``/``--ttl``/``--until-reboot`` here — non-negotiable 2 removes the
-override entirely, and leases are out of scope for this phase (PHASE.md
-"Explicitly NOT in this phase").
+No ``--yes`` here — non-negotiable 2 removes the override entirely.
+``--ttl`` (PHASE.md phase 5 task 4) is exercised further down; there is no
+``--until-reboot`` in this build (see ``common/leases.py``'s module
+docstring for why).
 """
 
 import contextlib
@@ -313,6 +314,62 @@ def test_attach_already_allowed_skips_enroll(isolated_config_dir, fake_usbipd, f
     assert code == 0
     assert fake_elevate == []
     assert len(calls) == 1
+
+
+def test_attach_with_no_ttl_records_a_permanent_lease(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_ssh
+):
+    """PHASE.md task 4: every attach records a lease, so `status` (task 6)
+    has something to show even when nothing expires it."""
+    from usbipd_mapper.common import leases as leases_mod
+
+    code, out, _ = run(["--json", "attach", "3-3"])
+    assert code == 0
+    envelope = json.loads(out)
+    assert envelope["data"]["lease"] == {"mode": "permanent", "expires_at": None}
+
+    (lease,) = leases_mod.load(isolated_config_dir / "state.json")
+    assert lease.id == "10c4:ea60/0001"
+    assert lease.mode == leases_mod.MODE_PERMANENT
+    assert lease.expires_at is None
+    assert lease.vm == "lab-vm-01"
+
+
+def test_attach_with_ttl_records_an_expiring_lease(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_ssh, monkeypatch
+):
+    from usbipd_mapper.common import leases as leases_mod
+    from usbipd_mapper.host import bootid
+
+    monkeypatch.setattr(bootid, "current_boot_id", lambda: "BOOT-1")
+
+    code, out, _ = run(["--json", "attach", "3-3", "--ttl", "2h"])
+    assert code == 0
+    envelope = json.loads(out)
+    assert envelope["data"]["lease"]["mode"] == "ttl"
+    assert envelope["data"]["lease"]["expires_at"]
+
+    (lease,) = leases_mod.load(isolated_config_dir / "state.json")
+    assert lease.mode == leases_mod.MODE_TTL
+    assert lease.expires_at is not None
+    assert lease.boot_id == "BOOT-1"
+
+
+def test_attach_rejects_a_malformed_ttl_before_anything_else(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_ssh
+):
+    """A bad --ttl is validated at the top of `handle`, before any live
+    action -- not after enrollment/SSH have already happened."""
+    calls, _ = fake_ssh
+    code, out, _ = run(["--json", "attach", "3-3", "--ttl", "soon"])
+    assert code == 2
+    assert json.loads(out)["error"]["code"] == "usage_error"
+    assert fake_elevate == []  # no UAC -- nothing was enrolled
+    assert calls == []  # no SSH hop either
+
+    from usbipd_mapper.common import leases as leases_mod
+
+    assert leases_mod.load(isolated_config_dir / "state.json") == []
 
 
 def test_attach_ssh_level_failure_exits_1(isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_ssh):

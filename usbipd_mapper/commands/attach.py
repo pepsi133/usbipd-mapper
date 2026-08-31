@@ -26,9 +26,11 @@ from typing import Any
 
 from .. import context, errors
 from ..common import config as config_mod
+from ..common import leases as leases_mod
 from ..common import protect, result, selector
+from ..common import store as store_mod
 from ..common.device import STATE_ATTACHED, STATE_NOT_SHARED, Device
-from ..host import enrollment, ssh, usbipd
+from ..host import bootid, enrollment, ssh, usbipd
 from ..host import vm as vm_mod
 from . import _common
 from . import enroll as enroll_cmd
@@ -39,16 +41,21 @@ _VERIFY_TIMEOUT = 5.0
 _VERIFY_INTERVAL = 0.3
 
 
-def _resolve_vm(args: argparse.Namespace, dev: Device, doc) -> vm_mod.VmConfig:
-    """``--vm`` if given, else the first ``[[rule]]`` matching ``dev`` in
-    config order (non-negotiable 5). There is no separate rule *engine* in
-    this build -- ``common/config.py``'s ``find_rule_entry`` already does
-    the config-order, first-match walk over ``[[rule]]``, and a ``[[rule]]``
-    entry in this schema carries nothing (no ``mode``/``ttl``) beyond
-    ``match``/``vm`` for :func:`config_mod.validate` to have accepted it."""
-    if args.vm:
-        return vm_mod.find_vm(doc, args.vm)
+def _resolve_vm(args: argparse.Namespace, dev: Device, doc) -> tuple[vm_mod.VmConfig, dict | None]:
+    """``(vm, rule_entry)``: ``--vm`` if given, else the first ``[[rule]]``
+    matching ``dev`` in config order (non-negotiable 5). There is no
+    separate rule *engine* in this build -- ``common/config.py``'s
+    ``find_rule_entry`` already does the config-order, first-match walk over
+    ``[[rule]]``.
+
+    ``rule_entry`` is looked up regardless of whether ``--vm`` overrode the
+    target, since PHASE.md task 4's ``mode``/``ttl`` config defaults
+    (:func:`_resolve_lease`) are a property of which rule matched the
+    *device*, independent of which VM the attach ended up going to.
+    """
     entry = config_mod.find_rule_entry(doc, dev)
+    if args.vm:
+        return vm_mod.find_vm(doc, args.vm), entry
     vm_name = entry.get("vm") if entry is not None else None
     if not vm_name:
         raise errors.UsageError(
@@ -56,7 +63,24 @@ def _resolve_vm(args: argparse.Namespace, dev: Device, doc) -> vm_mod.VmConfig:
             'or add a [[rule]] with match = {...} and vm = "..." for this device',
             detail={"id": dev.id},
         )
-    return vm_mod.find_vm(doc, vm_name)
+    return vm_mod.find_vm(doc, vm_name), entry
+
+
+def _resolve_lease(args: argparse.Namespace, entry: dict | None) -> tuple[str, str | None]:
+    """``(mode, ttl)`` for the lease this attach should record (PHASE.md
+    task 4).
+
+    ``--ttl`` on the command line wins outright; failing that, the matching
+    ``[[rule]]``'s own ``mode``/``ttl`` (re-opened in the config validator
+    for exactly this) is the default; failing that, ``permanent`` (attached
+    with no expiry -- the only thing that could ever end it is a deliberate
+    ``release`` or ``detach``, never a clock ``sweep`` checks).
+    """
+    if args.ttl:
+        return leases_mod.MODE_TTL, args.ttl
+    if entry is not None and entry.get("mode") == leases_mod.MODE_TTL:
+        return leases_mod.MODE_TTL, entry.get("ttl")
+    return leases_mod.MODE_PERMANENT, None
 
 
 def _check_enrollment_identity(dev: Device, refreshed: "_common.Refreshed", warnings: list[str]) -> None:
@@ -114,6 +138,14 @@ def _poll_host_attached(exe, dev_id: str, expected_client_ip: str) -> Device | N
 
 
 def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any]:
+    if args.ttl:
+        # Validated before anything else is attempted -- a malformed --ttl
+        # must not enroll or attach a device only to fail on the lease write
+        # at the very end. The parsed value itself is discarded; the string
+        # is re-parsed once more down in `compute_expiry`, which is cheap
+        # and keeps duration parsing in exactly one place.
+        leases_mod.parse_duration(args.ttl)
+
     refreshed = _common.refresh(info)
     dev = selector.resolve(args.selector, refreshed.devices, refreshed.config_doc)
 
@@ -131,7 +163,7 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
             detail={"id": dev.id, "vid_pid": dev.vid_pid, "reason": reason},
         )
 
-    vm = _resolve_vm(args, dev, refreshed.config_doc)
+    vm, rule_entry = _resolve_vm(args, dev, refreshed.config_doc)
 
     warnings: list[str] = []
 
@@ -198,14 +230,36 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
     # Persist the settled state (history) now that it's confirmed.
     _common.refresh(info)
 
+    # PHASE.md task 4: every successful attach records a lease, so `status`
+    # (task 6) has something to show for it -- `permanent` (no expiry) by
+    # default, `ttl` when `--ttl` or the matching [[rule]]'s own mode/ttl
+    # says so. Recorded after the host-side verification above, never
+    # before: a lease with no confirmed attachment behind it would be a
+    # record of something that may not have actually happened.
+    mode, ttl = _resolve_lease(args, rule_entry)
+    lease = leases_mod.Lease(
+        id=dev.id,
+        busid=dev.busid,
+        vm=vm.name,
+        mode=mode,
+        attached_at=_common.now_iso(),
+        expires_at=leases_mod.compute_expiry(mode, ttl),
+        boot_id=bootid.current_boot_id(),
+    )
+    state_path = info.config_dir / store_mod.STATE_FILENAME
+    leases_mod.save(state_path, leases_mod.replace(leases_mod.load(state_path), lease))
+
     data = {
         "id": dev.id,
         "busid": dev.busid,
         "vm": vm.name,
         "client_ip": verified.client_ip,
+        "lease": {"mode": lease.mode, "expires_at": lease.expires_at},
     }
     return result.ok("attach", data, warnings)
 
 
 def render(data: dict[str, Any]) -> str:
-    return f"{data['busid']}  attached to {data['vm']} ({data['client_ip']})"
+    lease = data["lease"]
+    expiry = f"expires {lease['expires_at']}" if lease["expires_at"] else "no expiry"
+    return f"{data['busid']}  attached to {data['vm']} ({data['client_ip']})  [{expiry}]"

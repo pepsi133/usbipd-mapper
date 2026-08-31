@@ -86,6 +86,16 @@ def build_parser() -> CLIParser:
     )
     attach_parser.add_argument("selector", help="a device name, busid, vid:pid, or vid:pid/serial")
     attach_parser.add_argument("--vm", help="the [[vm]] to attach to; else the first matching [[rule]]")
+    attach_parser.add_argument(
+        "--ttl",
+        metavar="DURATION",
+        help=(
+            "expire this attachment after DURATION (e.g. '2h', '30m') -- enforced only when `sweep` is "
+            "run by hand or on a schedule you set up yourself; there is no daemon in this build that "
+            "calls sweep on its own. Without --ttl (or a matching [[rule]]'s ttl), the lease never "
+            "expires on its own clock."
+        ),
+    )
 
     detach_parser = subparsers.add_parser(
         "detach", help="detach a device from its guest (stays Shared and enrolled) — unelevated"
