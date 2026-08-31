@@ -20,11 +20,16 @@ from .commands import attach as attach_cmd
 from .commands import detach as detach_cmd
 from .commands import doctor as doctor_cmd
 from .commands import enroll as enroll_cmd
+from .commands import guest_attach as guest_attach_cmd
+from .commands import guest_detach as guest_detach_cmd
+from .commands import guest_list as guest_list_cmd
+from .commands import guest_status as guest_status_cmd
 from .commands import history as history_cmd
 from .commands import list as list_cmd
 from .commands import match as match_cmd
 from .commands import name as name_cmd
 from .commands import release as release_cmd
+from .commands import sync as sync_cmd
 from .common import result
 
 
@@ -88,11 +93,22 @@ def build_parser() -> CLIParser:
     detach_parser.add_argument("selector", nargs="?", help="a device name, busid, vid:pid, or vid:pid/serial")
     detach_parser.add_argument("--all", action="store_true", help="detach every currently-Attached device")
 
+    subparsers.add_parser(
+        "status", help="guest: what this tool currently has attached (host status is not in this build)"
+    )
+
+    sync_parser = subparsers.add_parser(
+        "sync", help="host: push device names and host_ip to a guest's read-only cache.json"
+    )
+    sync_parser.add_argument("--vm", help="the [[vm]] to sync; else every configured [[vm]]")
+
     return parser
 
 
 def dispatch(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any]:
     if args.command == "list":
+        if info.context is context.Context.GUEST:
+            return guest_list_cmd.handle(args, info)
         return list_cmd.handle(args, info)
     if args.command == "doctor":
         return doctor_cmd.handle(args, info)
@@ -107,15 +123,40 @@ def dispatch(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, A
     if args.command == "release":
         return release_cmd.handle(args, info)
     if args.command == "attach":
+        # GUEST context lands on the bare `attach <selector>` (PHASE.md task
+        # 3); WINDOWS/WSL is the host's `attach --vm` SSH hop.
+        if info.context is context.Context.GUEST:
+            return guest_attach_cmd.handle(args, info)
         return attach_cmd.handle(args, info)
     if args.command == "detach":
+        if info.context is context.Context.GUEST:
+            return guest_detach_cmd.handle(args, info)
         return detach_cmd.handle(args, info)
+    if args.command == "status":
+        if info.context is context.Context.GUEST:
+            return guest_status_cmd.handle(args, info)
+        # Host status (leases/daemon state) is explicitly out of this phase
+        # (PHASE.md "Explicitly NOT in this phase") -- reachable exit code,
+        # not a silent AssertionError, since the subcommand exists in the
+        # CLI tree already.
+        raise errors.NotImplementedYetError(
+            "host 'status' is not implemented in this build — see PHASE.md",
+            detail={"command": "status"},
+        )
+    if args.command == "sync":
+        return sync_cmd.handle(args, info)
     raise AssertionError(f"unhandled command: {args.command!r}")  # pragma: no cover - argparse restricts choices
 
 
-def render_human(command: str, envelope: dict[str, Any]) -> None:
+def render_human(command: str, envelope: dict[str, Any], ctx: context.Context) -> None:
     """Human-readable rendering for successful envelopes. Failures never
-    reach here — they're rendered by ``_emit_error``."""
+    reach here — they're rendered by ``_emit_error``.
+
+    ``ctx`` disambiguates ``attach``/``detach``, whose envelope shape (and
+    therefore render function) differs between the host and guest handlers
+    ``dispatch`` picked — mirroring the same context check there rather than
+    guessing from the data's shape.
+    """
     data = envelope["data"]
     if command == "list":
         if not data["devices"]:
@@ -147,10 +188,22 @@ def render_human(command: str, envelope: dict[str, Any]) -> None:
         print(release_cmd.render(data))
         return
     if command == "attach":
-        print(attach_cmd.render(data))
+        if ctx is context.Context.GUEST:
+            print(guest_attach_cmd.render(data))
+        else:
+            print(attach_cmd.render(data))
         return
     if command == "detach":
-        print(detach_cmd.render(data))
+        if ctx is context.Context.GUEST:
+            print(guest_detach_cmd.render(data))
+        else:
+            print(detach_cmd.render(data))
+        return
+    if command == "status":
+        print(guest_status_cmd.render(data))
+        return
+    if command == "sync":
+        print(sync_cmd.render(data))
         return
     raise AssertionError(f"unhandled command: {command!r}")  # pragma: no cover
 
@@ -195,7 +248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if json_mode:
         print(result.dump(envelope))
     else:
-        render_human(args.command, envelope)
+        render_human(args.command, envelope, info.context)
         # Warnings ride the JSON envelope's "warnings" list unconditionally;
         # in human mode nothing has printed them until now. stderr, not
         # stdout, so nothing that matches stdout output exactly is disturbed.

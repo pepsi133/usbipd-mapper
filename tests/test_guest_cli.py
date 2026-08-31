@@ -1,0 +1,194 @@
+"""End-to-end guest-context CLI tests (PHASE.md task 3 acceptance) — the
+whole ``list``/``attach``/``status``/``detach``/``doctor`` flow dispatched
+through ``cli.main()`` with ``guest.usbip``/``guest.sysfs``'s actual
+subprocess calls mocked out at the module boundary, the same way
+``test_enroll_release_cli.py`` mocks ``host.elevate.run_elevated``.
+"""
+
+import contextlib
+import io
+import json
+
+import pytest
+
+from usbipd_mapper import cli, context
+from usbipd_mapper.guest import sysfs, usbip
+
+RAW_DEVICES = [
+    {"busid": "3-3", "description": "CP2102 USB to UART Bridge Controller", "vid": "10c4", "pid": "ea60", "serial": "0001"},
+    {
+        "busid": "10-1",
+        "description": "Nordic Semiconductor ASA CDC-ACM",
+        "vid": "1915",
+        "pid": "521f",
+        "serial": "SERIALNRF01",
+    },
+]
+
+
+def run(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def guest_context(tmp_path, monkeypatch):
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir()
+    # host_ip pre-sync fallback (guest.cache.resolve_host_ip) — the guest's
+    # own stopgap for "usable before its first sync".
+    (config_dir / "config.toml").write_text('host_ip = "192.0.2.10"\n')
+
+    monkeypatch.setenv("USBIPD_MAPPER_CONFIG_DIR", str(config_dir))
+    monkeypatch.setattr(context, "detect_context", lambda: context.Context.GUEST)
+    monkeypatch.setattr(usbip, "find_usbip_binary", lambda: __import__("pathlib").Path("/usr/sbin/usbip"))
+    monkeypatch.setattr(usbip, "list_remote", lambda exe, host_ip: RAW_DEVICES)
+    # attached.json reconciliation (guest.attached.reconcile) checks kernel
+    # presence on every attach/detach/status — the fake kernel here always
+    # has whatever this tool just attached, so it doesn't interfere with the
+    # roundtrip below. test_guest_attached.py covers reconcile itself.
+    monkeypatch.setattr(sysfs, "device_present", lambda vid, pid, serial: True)
+    return config_dir
+
+
+def test_list_shows_devices_from_usbip_list_r(capsys):
+    code, out, err = run(["list"])
+    assert code == 0
+    assert "3-3" in out
+    assert "10-1" in out
+    assert err == ""
+
+
+def test_json_list_shape():
+    code, out, _ = run(["--json", "list"])
+    assert code == 0
+    envelope = json.loads(out)
+    assert envelope["ok"] is True
+    busids = {d["busid"] for d in envelope["data"]["devices"]}
+    assert busids == {"3-3", "10-1"}
+
+
+def test_attach_then_status_then_detach_roundtrip(monkeypatch):
+    monkeypatch.setattr(usbip, "attach", lambda host_ip, busid: {"3-3": "00", "10-1": "01"}[busid])
+    monkeypatch.setattr(sysfs, "poll_dev_nodes", lambda vid, pid, serial: [])
+    monkeypatch.setattr(sysfs, "find_dev_nodes", lambda vid, pid, serial: [])
+
+    code, out, _ = run(["--json", "attach", "3-3"])
+    assert code == 0
+    envelope = json.loads(out)
+    assert envelope["data"]["busid"] == "3-3"
+    assert envelope["data"]["port"] == "00"
+
+    code, out, _ = run(["--json", "attach", "10-1"])
+    assert code == 0
+
+    code, out, _ = run(["--json", "status"])
+    assert code == 0
+    rows = json.loads(out)["data"]["attached"]
+    assert {r["busid"] for r in rows} == {"3-3", "10-1"}
+
+    detach_calls = []
+    monkeypatch.setattr(usbip, "detach", lambda port: detach_calls.append(port))
+
+    code, out, _ = run(["--json", "detach", "3-3"])
+    assert code == 0
+    envelope = json.loads(out)
+    assert envelope["data"]["detached"] == [{"id": "10c4:ea60/0001", "busid": "3-3", "port": "00"}]
+    assert detach_calls == ["00"]
+
+    # The other device must still be tracked — this is the port↔busid
+    # tracking correctness check the acceptance script exists for.
+    code, out, _ = run(["--json", "status"])
+    rows = json.loads(out)["data"]["attached"]
+    assert [r["busid"] for r in rows] == ["10-1"]
+
+    code, out, _ = run(["--json", "detach", "--all"])
+    assert code == 0
+    assert json.loads(out)["data"]["detached"] == [{"id": "1915:521f/SERIALNRF01", "busid": "10-1", "port": "01"}]
+
+    code, out, _ = run(["--json", "status"])
+    assert json.loads(out)["data"]["attached"] == []
+
+
+def test_detach_selector_not_tracked_is_exit_4(monkeypatch):
+    code, out, _ = run(["--json", "detach", "3-3"])
+    assert code == 4
+    envelope = json.loads(out)
+    assert envelope["error"]["code"] == "not_attached"
+
+
+def test_attach_unknown_selector_is_exit_4():
+    code, out, _ = run(["--json", "attach", "9-9"])
+    assert code == 4
+    assert json.loads(out)["error"]["code"] == "not_found"
+
+
+def test_attach_warns_when_no_dev_node_appears(monkeypatch):
+    monkeypatch.setattr(usbip, "attach", lambda host_ip, busid: "00")
+    monkeypatch.setattr(sysfs, "poll_dev_nodes", lambda vid, pid, serial: [])
+
+    code, out, _ = run(["--json", "attach", "3-3"])
+    assert code == 0
+    envelope = json.loads(out)
+    assert envelope["warnings"], "expected a warning when no /dev node showed up"
+
+
+def test_stale_attached_entry_is_cleared_and_warned(monkeypatch):
+    """The self-healing fix for guest.attached's never-port predecessor: an
+    entry the kernel no longer has a device for is dropped, not carried
+    forever."""
+    monkeypatch.setattr(usbip, "attach", lambda host_ip, busid: "00")
+    monkeypatch.setattr(sysfs, "poll_dev_nodes", lambda vid, pid, serial: [])
+    code, out, _ = run(["--json", "attach", "3-3"])
+    assert code == 0
+
+    # Now the kernel has nothing at all — as if the guest had rebooted.
+    monkeypatch.setattr(sysfs, "device_present", lambda vid, pid, serial: False)
+    monkeypatch.setattr(sysfs, "find_dev_nodes", lambda vid, pid, serial: [])
+
+    code, out, _ = run(["--json", "status"])
+    assert code == 0
+    envelope = json.loads(out)
+    assert envelope["data"]["attached"] == []
+    assert any("stale" in w for w in envelope["warnings"])
+
+    # And it stayed cleared — reconciliation persisted the cleanup.
+    monkeypatch.setattr(sysfs, "device_present", lambda vid, pid, serial: True)
+    code, out, _ = run(["--json", "status"])
+    assert json.loads(out)["data"]["attached"] == []
+
+
+def test_human_status_output_lists_dev_nodes(monkeypatch):
+    monkeypatch.setattr(usbip, "attach", lambda host_ip, busid: "00")
+    monkeypatch.setattr(sysfs, "poll_dev_nodes", lambda vid, pid, serial: [])
+    run(["--json", "attach", "3-3"])
+
+    monkeypatch.setattr(
+        sysfs,
+        "find_dev_nodes",
+        lambda vid, pid, serial: [sysfs.DevNode(kind="tty", name="ttyUSB0", path="/dev/ttyUSB0", by_id=None)],
+    )
+    code, out, _ = run(["status"])
+    assert code == 0
+    assert "3-3  port 00" in out
+    assert "/dev/ttyUSB0" in out
+
+
+def test_doctor_reports_guest_checks(monkeypatch):
+    monkeypatch.setattr(usbip, "list_remote", lambda exe, host_ip: [])
+    from usbipd_mapper.commands import guest_doctor
+
+    monkeypatch.setattr(
+        guest_doctor,
+        "run",
+        lambda info: [{"name": "vhci_hcd loaded", "ok": True, "detail": None, "remedy": None}],
+    )
+    code, out, _ = run(["doctor"])
+    assert code == 0
+    assert "vhci_hcd loaded" in out
+
+    code, out, _ = run(["--json", "doctor"])
+    envelope = json.loads(out)
+    assert envelope["data"]["guest"]["ok"] is True

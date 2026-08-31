@@ -34,6 +34,7 @@ from ..common.device import STATE_NOT_SHARED, Device
 from ..common.store import HistoryRecord
 from ..host import policy as policy_mod
 from . import _common
+from . import guest_doctor
 
 CONSISTENT = "consistent"
 DRIFTED_MISMATCH = "drifted/mismatch"
@@ -341,6 +342,15 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         "platform": platform.platform(),
     }
 
+    if info.context is context.Context.GUEST:
+        # No usbipd.exe, no `usbipd state`, no policy list -- the host-side
+        # inventory below has nothing to read on a guest. `guest_doctor`
+        # checks vhci_hcd/usbip/sudoers/reachability instead (PHASE.md task
+        # 3), additive to the context-agnostic fields above.
+        checks = guest_doctor.run(info)
+        data["guest"] = {"checks": checks, "ok": all(c["ok"] for c in checks)}
+        return result.ok("doctor", data)
+
     try:
         snapshot = _common.gather(info)
     except errors.UsbipdMapperError as exc:
@@ -369,6 +379,15 @@ def render(data: dict[str, Any]) -> str:
         f"platform:   {data['platform']}",
         "",
     ]
+
+    if "guest" in data:
+        for check in data["guest"]["checks"]:
+            status = "OK  " if check["ok"] else "FAIL"
+            detail = f"  ({check['detail']})" if check["detail"] else ""
+            lines.append(f"[{status}] {check['name']}{detail}")
+            if not check["ok"] and check["remedy"]:
+                lines.append(f"         -> {check['remedy']}")
+        return "\n".join(lines)
 
     config = data["config"]
     if config["ok"]:
