@@ -223,6 +223,82 @@ def test_task1_live_device_with_record_but_no_policy_is_not_consistent():
     assert entry["message"]
 
 
+def test_task1_connected_notshared_device_is_never_described_as_absent():
+    """PHASE.md task 1 acceptance: a live, `NotShared`, unenrolled device --
+    ``list`` reports it ``connected: true`` -- must never be classified
+    ``orphaned_record`` (whose message asserts "not currently plugged in"),
+    and its own message must not claim absence either."""
+    dev_raw = {
+        "BusId": "2-1",
+        "ClientIPAddress": None,
+        "Description": "USB Serial Converter",
+        "InstanceId": r"USB\VID_0403&PID_6001\PRESENTSERIAL",
+        "PersistedGuid": None,
+    }
+    policy_text = "GUID  EFFECT  OPERATION  BUSID  VID:PID\n"
+    devices = [device_mod.Device.from_raw(dev_raw, policy_text)]
+    assert devices[0].connected is True
+    assert devices[0].state == device_mod.STATE_NOT_SHARED
+    records = {
+        "0403:6001/PRESENTSERIAL": store_mod.HistoryRecord(
+            id="0403:6001/PRESENTSERIAL",
+            first_seen="t0",
+            last_seen="t0",
+            policy_guid=None,
+            descriptions=["USB Serial Converter"],
+        ),
+    }
+
+    entries = doctor.classify(devices, records, policy_text, [])
+
+    assert [e["category"] for e in entries] == [doctor.PRESENT_UNENROLLED]
+    (entry,) = entries
+    assert entry["category"] != doctor.ORPHANED_RECORD
+    assert "not currently plugged in" not in entry["message"]
+    assert "absent" not in entry["message"]
+    assert entry["busid"] == "2-1"
+
+
+def test_doctor_default_view_hides_present_unenrolled_but_history_flag_shows_it(cfg, monkeypatch):
+    dev_raw = {
+        "BusId": "2-1",
+        "ClientIPAddress": None,
+        "Description": "USB Serial Converter",
+        "InstanceId": r"USB\VID_0403&PID_6001\PRESENTSERIAL",
+        "PersistedGuid": None,
+    }
+    _mock_host(monkeypatch, [dev_raw], "GUID  EFFECT  OPERATION  BUSID  VID:PID\n")
+    _seed_state(
+        cfg,
+        {
+            "0403:6001/PRESENTSERIAL": store_mod.HistoryRecord(
+                id="0403:6001/PRESENTSERIAL", first_seen="t0", last_seen="t0", policy_guid=None,
+                descriptions=["USB Serial Converter"],
+            ),
+        },
+    )
+
+    code, out, _ = run(["--json", "doctor"])
+    assert code == 0
+    data = json.loads(out)["data"]
+    assert data["inventory"]["entries"] == []
+    assert data["inventory"]["history_hidden"] == 1
+
+    code, out, _ = run(["--json", "doctor", "--history"])
+    assert code == 0
+    data = json.loads(out)["data"]
+    (entry,) = data["inventory"]["entries"]
+    assert entry["category"] == doctor.PRESENT_UNENROLLED
+    assert data["inventory"]["history_hidden"] == 0
+
+    code, out, _ = run(["doctor"])
+    assert "present-but-unenrolled device(s) hidden" in out
+    assert "PRESENTSERIAL" not in out
+
+    code, out, _ = run(["doctor", "--history"])
+    assert "present, unenrolled" in out
+
+
 def test_task2_live_shared_device_with_no_policy_and_no_record_is_reported():
     """`usbipd bind --busid X` is a normal elevated operation, run once, by
     an admin, an older tool, or a previous session -- it survives reboots

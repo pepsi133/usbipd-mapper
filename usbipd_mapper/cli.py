@@ -61,7 +61,12 @@ def build_parser() -> CLIParser:
     subparsers.required = True
 
     subparsers.add_parser("list", help="list every device usbipd currently reports")
-    subparsers.add_parser("doctor", help="inventory the host and report enrollment drift")
+    doctor_parser = subparsers.add_parser("doctor", help="report enrollment drift and configuration problems")
+    doctor_parser.add_argument(
+        "--history",
+        action="store_true",
+        help="also list present-but-unenrolled devices (ordinary history, not a finding)",
+    )
 
     match_parser = subparsers.add_parser("match", help="show which config entry matches a device, and why")
     match_parser.add_argument("selector", nargs="?", help="a device name, busid, vid:pid, or vid:pid/serial")

@@ -42,6 +42,7 @@ DRIFTED_VACANT = "drifted/vacant"
 FOREIGN = "foreign"
 UNMANAGED_EXPOSED = "unmanaged/exposed"
 ORPHANED_RECORD = "orphaned_record"
+PRESENT_UNENROLLED = "present/unenrolled"
 
 
 def _describe(dev_id: str, description: str | None) -> str:
@@ -249,6 +250,33 @@ def classify(
         if rec_id in handled_record_ids:
             continue
         live_dev = live_by_id.get(rec_id)
+        if live_dev is not None and live_dev.state == STATE_NOT_SHARED:
+            # Task 1: present, unenrolled -- the ordinary case for a device
+            # this tool has seen before but nobody (or nothing) has enrolled
+            # right now. `ORPHANED_RECORD` below asserts "not currently
+            # plugged in"; saying that about a device `list` shows as
+            # `connected: true` in the same breath is exactly the bug this
+            # category exists to close. Not a finding -- no policy is
+            # missing anything, since none was ever created -- so it is
+            # excluded from the default view (`handle()`) rather than
+            # printed as a `[WARN]` alongside real drift.
+            description = rec.descriptions[-1] if rec.descriptions else None
+            entries.append(
+                {
+                    "category": PRESENT_UNENROLLED,
+                    "id": rec_id,
+                    "busid": live_dev.busid,
+                    "description": description,
+                    "lease": _lease_for(leases, rec_id),
+                    "message": (
+                        f"{_describe(rec_id, description)} is plugged in at busid {live_dev.busid} "
+                        "and not currently enrolled -- ordinary history for a device this tool has "
+                        f"seen before. Run `usbipd-mapper enroll {live_dev.busid}` if you want it "
+                        "reachable by a guest; no action is needed otherwise."
+                    ),
+                }
+            )
+            continue
         if live_dev is not None and live_dev.state != STATE_NOT_SHARED:
             description = rec.descriptions[-1] if rec.descriptions else None
             if live_dev.busid in reported_busids:
@@ -362,7 +390,18 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         return result.ok("doctor", data)
 
     entries = classify(snapshot.devices, snapshot.state.records, snapshot.policy_text, snapshot.state.leases)
-    data["inventory"] = {"ok": True, "error": None, "entries": entries}
+    show_history = bool(getattr(args, "history", False))
+    if show_history:
+        visible, hidden = entries, 0
+    else:
+        # Task 1: `doctor` prints findings by default, not inventory --
+        # present-but-unenrolled devices are ordinary history, not drift,
+        # and burying them in the default view is what let 17 of 21 lines
+        # falsely claim a connected device was absent. `--history` opts
+        # back in.
+        visible = [e for e in entries if e["category"] != PRESENT_UNENROLLED]
+        hidden = len(entries) - len(visible)
+    data["inventory"] = {"ok": True, "error": None, "entries": visible, "history_hidden": hidden}
     if snapshot.config_error is not None:
         data["config"] = {"ok": False, "rejected": snapshot.config_error.detail.get("violations", [])}
     else:
@@ -408,7 +447,15 @@ def render(data: dict[str, Any]) -> str:
             if category == CONSISTENT:
                 where = entry.get("busid") or entry["id"]
                 lines.append(f"[OK  ] {where}  consistent: {_describe(entry['id'], entry.get('description'))}")
+            elif category == PRESENT_UNENROLLED:
+                lines.append(f"[--  ] {entry['busid']}  present, unenrolled: {_describe(entry['id'], entry.get('description'))}")
             else:
                 lines.append(f"[WARN] {category}: {entry['message']}")
+
+    if inventory.get("history_hidden"):
+        lines.append("")
+        lines.append(
+            f"({inventory['history_hidden']} present-but-unenrolled device(s) hidden -- see `doctor --history`)"
+        )
 
     return "\n".join(lines)
