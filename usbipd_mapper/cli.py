@@ -29,6 +29,7 @@ from .commands import list as list_cmd
 from .commands import match as match_cmd
 from .commands import name as name_cmd
 from .commands import release as release_cmd
+from .commands import sweep as sweep_cmd
 from .commands import sync as sync_cmd
 from .common import result
 
@@ -103,9 +104,12 @@ def build_parser() -> CLIParser:
     detach_parser.add_argument("selector", nargs="?", help="a device name, busid, vid:pid, or vid:pid/serial")
     detach_parser.add_argument("--all", action="store_true", help="detach every currently-Attached device")
 
-    subparsers.add_parser(
-        "status", help="guest: what this tool currently has attached (host status is not in this build)"
+    subparsers.add_parser("status", help="what this tool believes is attached, vs. what actually is")
+
+    sweep_parser = subparsers.add_parser(
+        "sweep", help="host: expire due leases (unelevated, never prompts) — run by hand or on your own schedule"
     )
+    sweep_parser.add_argument("--dry-run", action="store_true", help="report what would be swept; change nothing")
 
     sync_parser = subparsers.add_parser(
         "sync", help="host: push device names and host_ip to a guest's read-only cache.json"
@@ -153,6 +157,8 @@ def dispatch(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, A
             "host 'status' is not implemented in this build — see PHASE.md",
             detail={"command": "status"},
         )
+    if args.command == "sweep":
+        return sweep_cmd.handle(args, info)
     if args.command == "sync":
         return sync_cmd.handle(args, info)
     raise AssertionError(f"unhandled command: {args.command!r}")  # pragma: no cover - argparse restricts choices
@@ -211,6 +217,9 @@ def render_human(command: str, envelope: dict[str, Any], ctx: context.Context) -
         return
     if command == "status":
         print(guest_status_cmd.render(data))
+        return
+    if command == "sweep":
+        print(sweep_cmd.render(data))
         return
     if command == "sync":
         print(sync_cmd.render(data))
