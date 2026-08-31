@@ -33,7 +33,14 @@ Two layers:
 through some binary not in ``_HARDWARE_BINARIES`` (e.g. a future dependency
 that shells out to something not on this list), or a seam replaced by a
 test's own mock that happens to be wrong (mocking is still on the test
-author, this only stops *unmocked* seams from running for real). See
+author, this only stops *unmocked* seams from running for real). Also:
+``cmd.exe``, ``sudo`` and ``lsmod`` all pass the backstop untouched.
+``cmd.exe`` is a deliberate exemption -- ``context.py`` genuinely needs it
+from WSL to resolve ``%APPDATA%`` -- but it has a live consequence worth
+naming: an unmocked test that reaches it can resolve, and therefore read or
+write, the user's **real** config store (PHASE.md phase 6.2 task 4; not a
+defect, since that's live user state rather than hardware, and so outside
+this guard's scope -- see ``docs/IMPLEMENTATION-NOTES.md``). See
 ``docs/IMPLEMENTATION-NOTES.md`` for the full list.
 
 ``@pytest.mark.allow_hardware`` -- who uses it and why: exactly the tests
@@ -47,9 +54,15 @@ boundary. Every one of those tests already fakes ``subprocess.run`` (or,
 for the ``find_usbipd_exe``-only case, has nothing left downstream to
 fake -- the real function never gets past a filesystem check that
 genuinely fails on this box) -- the marker lets the seam call through to
-its real implementation, it does not by itself skip the argv backstop's
-protection against an actual process spawn reaching hardware, because
-these tests never let a real spawn happen in the first place.
+its real implementation.
+
+**The marker lifts the seam layer only (PHASE.md phase 6.2 task 3).** The
+argv backstop reads no marker at all and stays armed for every test,
+marked or not: a marked test's own claim that it fakes ``subprocess.run``
+beneath the real seam is exactly the thing worth a second, unconditional
+check, not the thing the marker should get to also switch off. A marked
+test that turns out to let a real spawn through still hits the backstop and
+fails loudly, rather than the marker silently covering for it.
 """
 
 from __future__ import annotations
@@ -85,6 +98,17 @@ _real_subprocess_run = subprocess.run
 _allow_hardware = {"active": False}
 
 
+class HardwareBreach(BaseException):
+    """Raised by the guard below instead of ``AssertionError`` (PHASE.md
+    phase 6.2 task 2). ``cli.main`` has a deliberate, contract-shaped
+    ``except Exception`` last resort for real users; ``AssertionError`` is
+    an ``Exception``, so a test that drives the guard through ``cli.main``
+    and asserts only on the exit code went green while the guard was firing
+    -- the breach became an ordinary non-zero return instead of a test
+    failure. Subclassing ``BaseException`` instead puts this outside what
+    that (or any other reasonable) ``except Exception`` can catch."""
+
+
 def _current_test() -> str:
     return os.environ.get("PYTEST_CURRENT_TEST", "<unknown test>")
 
@@ -93,7 +117,7 @@ def _seam_wrapper(qualified_name: str, original: Callable[..., Any]) -> Callable
     def _wrapped(*args: Any, **kwargs: Any) -> Any:
         if _allow_hardware["active"]:
             return original(*args, **kwargs)
-        raise AssertionError(
+        raise HardwareBreach(
             f"{qualified_name} was called, unmocked, during {_current_test()} -- "
             "this test suite must never reach live hardware. Mock this seam "
             "in the test, or if it must run for real, mark the test "
@@ -110,13 +134,22 @@ def _binary_name(argv: Any) -> str:
 
 
 def _guarded_subprocess_run(*args: Any, **kwargs: Any):
+    """The argv-level backstop. Unlike the seam wrapper above, this does
+    **not** consult ``_allow_hardware`` (PHASE.md phase 6.2 task 3): the
+    marker opts a test out of the seam-level stand-in only, on the reasoning
+    that the test itself fakes ``subprocess.run`` beneath the real seam. If
+    that reasoning is wrong for some test -- the real seam it lets through
+    reaches one of ``_HARDWARE_BINARIES`` for real -- this still has to
+    catch it, marked or not, or the marker becomes a way to spawn real
+    hardware with the suite still green."""
     argv = args[0] if args else kwargs.get("args")
     name = _binary_name(argv)
-    if not _allow_hardware["active"] and name in _HARDWARE_BINARIES:
-        raise AssertionError(
+    if name in _HARDWARE_BINARIES:
+        raise HardwareBreach(
             f"subprocess.run(...) invoked {name!r}, unmocked, during {_current_test()} -- "
             "this test suite must never reach live hardware. Mock the seam "
-            "that issues this call, or mark the test @pytest.mark.allow_hardware "
+            "that issues this call -- @pytest.mark.allow_hardware only lifts "
+            "the seam-level stand-in, this backstop stays armed regardless "
             "(see tests/conftest.py)."
         )
     return _real_subprocess_run(*args, **kwargs)
@@ -125,9 +158,10 @@ def _guarded_subprocess_run(*args: Any, **kwargs: Any):
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
-        "allow_hardware: opt this one test out of the hardware guard "
-        "(tests/conftest.py) so it can call the real seam it exercises. "
-        "Apply per-test, never per-file.",
+        "allow_hardware: opt this one test out of the seam-level hardware "
+        "guard (tests/conftest.py) so it can call the real seam it "
+        "exercises. Does not lift the argv-level subprocess backstop, "
+        "which stays armed regardless. Apply per-test, never per-file.",
     )
 
 

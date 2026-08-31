@@ -79,9 +79,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -310,7 +308,8 @@ def test_local_md_identifiers_are_absent_from_tracked_files():
     assert not hits, "LOCAL.md-enumerated identifier(s) found in tracked files:\n" + "\n".join(hits)
 
 
-# ── PHASE 6.1 task 2: the same identifiers, scanned in commit messages ──────
+# ── PHASE 6.1 task 2 / PHASE 6.2 task 1: the same identifiers, scanned in
+# commit messages ────────────────────────────────────────────────────────
 #
 # Four rounds of the guards above all scan tracked *file content* -- none
 # reads commit messages. Three commit messages on `main` carried real
@@ -319,17 +318,40 @@ def test_local_md_identifiers_are_absent_from_tracked_files():
 # narrate the negative tests and quote the values they planted. A denylist
 # check over file content structurally cannot catch that: the value never
 # has to appear in a tracked file at all to reach `git log`.
+#
+# PHASE 6.2 task 1: the first cut of this scan only ever ran plain
+# ``git log``, which walks ``HEAD`` alone -- invisible to a side branch, and
+# invisible to ``refs/original/refs/heads/main``, the exact ref a history
+# rewrite leaves behind full of pre-rewrite messages (this repo has produced
+# both: two stray branches carrying leaked identifiers, found and deleted by
+# hand, and a `refs/original/` tree that was only caught because someone
+# re-scanned with `--all` after the fact). ``git log --all`` walks every
+# ref. Paired with ``--source``, ``%S`` names which ref the traversal
+# reached each commit through, so a hit reads "reachable via
+# refs/original/refs/heads/main" rather than a bare hash with no clue
+# whether the remedy is "clean up refs/original" or "rewrite a commit on
+# main". Annotated-tag message text lives outside ``%B`` on the tagged
+# commit entirely, so it needs its own pass over ``git for-each-ref``.
 
 _RECORD_SEP = "\x1e"  # ASCII record separator -- not going to appear in a commit message
-_FIELD_SEP = "\x1f"  # ASCII unit separator, between the hash and the message
+_FIELD_SEP = "\x1f"  # ASCII unit separator, between fields of one record
 
 
-def _commit_log_entries(repo_root: Path) -> list[tuple[str, str]]:
-    """``[(short_hash, full_message), ...]`` for every commit reachable from
-    ``HEAD`` in ``repo_root``. Custom separators, not newlines, because a
-    commit message is itself multi-line."""
+def _commit_log_entries(repo_root: Path) -> list[tuple[str, str, str]]:
+    """``[(short_hash, source_ref, full_message), ...]`` for every commit
+    reachable from *any* ref in ``repo_root`` (``git log --all``), not just
+    ``HEAD``. Custom separators, not newlines, because a commit message is
+    itself multi-line."""
     out = subprocess.run(
-        ["git", "-C", str(repo_root), "log", f"--format=%h{_FIELD_SEP}%B{_RECORD_SEP}"],
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "log",
+            "--all",
+            "--source",
+            f"--format=%h{_FIELD_SEP}%S{_FIELD_SEP}%B{_RECORD_SEP}",
+        ],
         capture_output=True,
         text=True,
         check=True,
@@ -339,17 +361,52 @@ def _commit_log_entries(repo_root: Path) -> list[tuple[str, str]]:
         record = record.strip("\n")
         if not record:
             continue
-        short_hash, _sep, message = record.partition(_FIELD_SEP)
-        entries.append((short_hash, message))
+        short_hash, _sep, rest = record.partition(_FIELD_SEP)
+        source_ref, _sep2, message = rest.partition(_FIELD_SEP)
+        entries.append((short_hash, source_ref, message))
+    return entries
+
+
+def _tag_annotation_entries(repo_root: Path) -> list[tuple[str, str]]:
+    """``[(tag_ref, annotation_text), ...]``. An annotated tag's message is
+    not part of any commit's ``%B`` -- ``git log`` never sees it regardless
+    of ``--all`` -- so it is read directly off the tag object instead."""
+    out = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "for-each-ref",
+            f"--format=%(refname){_FIELD_SEP}%(contents){_RECORD_SEP}",
+            "refs/tags",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    entries = []
+    for record in out.split(_RECORD_SEP):
+        record = record.strip("\n")
+        if not record:
+            continue
+        ref, _sep, contents = record.partition(_FIELD_SEP)
+        entries.append((ref, contents))
     return entries
 
 
 def _identifier_hits_in_commit_messages(repo_root: Path, identifiers: list[tuple[str, str]]) -> list[str]:
     hits: list[str] = []
-    for short_hash, message in _commit_log_entries(repo_root):
+    for short_hash, source_ref, message in _commit_log_entries(repo_root):
         for value, source in identifiers:
             if value in message:
-                hits.append(f"commit {short_hash}: contains {source} value {value!r}")
+                hits.append(
+                    f"commit {short_hash} (reachable via {source_ref or '<unknown ref>'}): "
+                    f"contains {source} value {value!r}"
+                )
+    for tag_ref, contents in _tag_annotation_entries(repo_root):
+        for value, source in identifiers:
+            if value in contents:
+                hits.append(f"tag {tag_ref} annotation: contains {source} value {value!r}")
     return hits
 
 
@@ -378,32 +435,55 @@ def test_commit_messages_do_not_contain_local_md_identifiers():
     )
 
 
-def test_commit_message_scan_catches_a_planted_identifier():
+def test_commit_message_scan_catches_a_planted_identifier(tmp_path):
     """Cannot plant a bad commit message on `main` to prove this fires --
     that would require rewriting this repo's own history. Proven instead in
-    a throwaway repository under ``/tmp``: plant a commit whose message
-    contains a real ``LOCAL.md`` identifier, and show the scan above catches
-    it there. ``test_commit_messages_do_not_contain_local_md_identifiers``
-    above is what shows the real repo passes."""
+    a throwaway repository under pytest's own ``tmp_path`` (an interrupted
+    run then leaves nothing behind carrying a real identifier for cleanup to
+    miss -- previously this used ``tempfile.mkdtemp`` with a manual
+    ``finally: shutil.rmtree``, which is exactly the failure mode ``tmp_path``
+    exists to remove).
+
+    PHASE 6.2 task 1: a HEAD-only scan passes a commit planted on a side
+    branch or in a tag annotation, which is exactly why it didn't surface
+    the gap -- a negative test that only ever plants on ``HEAD`` cannot
+    prove a fix for that gap either. So this plants a distinct real
+    ``LOCAL.md`` identifier three ways -- on ``HEAD``, on a side branch, and
+    in an annotated tag's message -- and requires the scan to catch all
+    three, naming the side branch by name for the one it came from.
+    ``test_commit_messages_do_not_contain_local_md_identifiers`` above is
+    what shows the real repo passes."""
     if not _LOCAL_MD.exists():
         pytest.skip("LOCAL.md is absent -- nothing to plant or check against")
 
     identifiers = _local_md_identifiers(_LOCAL_MD.read_text())
     assert identifiers, "LOCAL.md exists but the guard extracted zero identifiers from it -- check its table shape hasn't changed"
-    planted_value, planted_source = identifiers[0]
+    assert len(identifiers) >= 3, "need three distinct identifiers to plant one per shape without cross-matching"
+    head_value, head_source = identifiers[0]
+    branch_value, branch_source = identifiers[1]
+    tag_value, tag_source = identifiers[2]
 
-    scratch = Path(tempfile.mkdtemp(prefix="usbipd-mapper-commit-scan-proof-"))
-    try:
-        run = lambda *args: subprocess.run(args, cwd=scratch, capture_output=True, text=True, check=True)  # noqa: E731
-        run("git", "init", "-q")
-        run("git", "config", "user.email", "test@example.invalid")
-        run("git", "config", "user.name", "test")
-        (scratch / "f.txt").write_text("hello\n")
-        run("git", "add", "f.txt")
-        run("git", "commit", "-q", "-m", f"planted commit citing {planted_source}: {planted_value}")
+    scratch = tmp_path / "commit-scan-proof"
+    scratch.mkdir()
+    run = lambda *args: subprocess.run(args, cwd=scratch, capture_output=True, text=True, check=True)  # noqa: E731
+    run("git", "init", "-q")
+    run("git", "config", "user.email", "test@example.invalid")
+    run("git", "config", "user.name", "test")
 
-        hits = _identifier_hits_in_commit_messages(scratch, identifiers)
-        assert hits, "the commit-message scan failed to catch a deliberately planted identifier in a scratch repo"
-        assert any(planted_value in hit for hit in hits)
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+    (scratch / "f.txt").write_text("hello\n")
+    run("git", "add", "f.txt")
+    run("git", "commit", "-q", "-m", f"planted on HEAD citing {head_source}: {head_value}")
+
+    run("git", "checkout", "-q", "-b", "sidebranch")
+    run("git", "commit", "-q", "--allow-empty", "-m", f"planted on sidebranch citing {branch_source}: {branch_value}")
+    run("git", "checkout", "-q", "-")  # back off sidebranch; the ref itself stays
+
+    run("git", "tag", "-a", "badtag", "-m", f"planted in tag annotation citing {tag_source}: {tag_value}")
+
+    hits = _identifier_hits_in_commit_messages(scratch, identifiers)
+    assert any(head_value in hit for hit in hits), "HEAD-planted identifier not caught"
+    assert any(branch_value in hit for hit in hits), "side-branch-planted identifier not caught"
+    assert any(
+        branch_value in hit and "sidebranch" in hit for hit in hits
+    ), "side-branch hit didn't name the branch it came from"
+    assert any(tag_value in hit for hit in hits), "tag-annotation-planted identifier not caught"

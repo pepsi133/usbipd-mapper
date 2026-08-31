@@ -17,26 +17,27 @@ import subprocess
 
 import pytest
 
+from tests.conftest import HardwareBreach
 from usbipd_mapper.host import elevate, ssh, usbipd
 
 
 def test_find_usbipd_exe_seam_fires_when_unmocked():
-    with pytest.raises(AssertionError, match="find_usbipd_exe"):
+    with pytest.raises(HardwareBreach, match="find_usbipd_exe"):
         usbipd.find_usbipd_exe()
 
 
 def test_usbipd_run_seam_fires_when_unmocked():
-    with pytest.raises(AssertionError, match=r"usbipd\._run"):
+    with pytest.raises(HardwareBreach, match=r"usbipd\._run"):
         usbipd._run(None, ["state"])
 
 
 def test_run_elevated_seam_fires_when_unmocked():
-    with pytest.raises(AssertionError, match="run_elevated"):
+    with pytest.raises(HardwareBreach, match="run_elevated"):
         elevate.run_elevated(None, None, [])
 
 
 def test_run_in_guest_seam_fires_when_unmocked():
-    with pytest.raises(AssertionError, match="run_in_guest"):
+    with pytest.raises(HardwareBreach, match="run_in_guest"):
         ssh.run_in_guest(None, None, ["true"])
 
 
@@ -45,7 +46,7 @@ def test_subprocess_backstop_fires_for_every_hardware_binary(binary):
     """The backstop for a future code path that reaches one of these without
     going through a seam above -- proven for each name PHASE.md lists, not
     just one."""
-    with pytest.raises(AssertionError, match="unmocked"):
+    with pytest.raises(HardwareBreach, match="unmocked"):
         subprocess.run([binary, "--version"])
 
 
@@ -62,6 +63,20 @@ def test_allow_hardware_marker_lets_the_real_seam_through():
     """The opt-in escape hatch itself: marked, ``find_usbipd_exe`` reaches
     its real implementation instead of the guard -- proven by the real
     not-found error surfacing, on a configured path that genuinely doesn't
-    exist, rather than the guard's own AssertionError."""
+    exist, rather than the guard's own HardwareBreach."""
     with pytest.raises(usbipd.errors.UsbipdNotFoundError):
         usbipd.find_usbipd_exe(configured_path="/nonexistent/definitely-not-usbipd.exe")
+
+
+@pytest.mark.allow_hardware
+@pytest.mark.parametrize("binary", ["usbipd.exe", "powershell.exe", "ssh", "wslpath", "usbip"])
+def test_allow_hardware_marker_does_not_lift_the_subprocess_backstop(binary):
+    """PHASE.md phase 6.2 task 3: the old docstring claimed the marker
+    'does not by itself skip the argv backstop's protection against an
+    actual process spawn reaching hardware' -- true only because every
+    marked test happened not to spawn one, not because the code enforced
+    it (both layers read the same flag). Proven directly here: even inside
+    an ``allow_hardware``-marked test, an unmocked ``subprocess.run`` call
+    against a hardware binary still raises."""
+    with pytest.raises(HardwareBreach, match="unmocked"):
+        subprocess.run([binary, "--version"])
