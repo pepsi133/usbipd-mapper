@@ -120,6 +120,35 @@ def test_compliant_config_has_no_violations(tmp_path):
     assert config.validate(doc) == []
 
 
+def test_realistic_config_with_vm_device_and_rule_validates_clean(tmp_path):
+    """PHASE.md task 0: a clean, minimal, placeholder-only config naming a
+    guest must validate -- this is the config suite's baseline case. Before
+    task 0, [[vm]] was rejected as an unrecognised top-level table, so no
+    valid config could name a guest at all."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[vm]]\nname = "lab-vm-01"\nssh = "user@192.0.2.10"\nssh_key = "/home/user/.ssh/id_ed25519"\n'
+        'host_ip = "192.0.2.1"\n\n'
+        '[[device]]\nname = "d1"\nmatch = {vid_pid = "0403:6001", serial = "AAA"}\n\n'
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "0403:6001", serial = "AAA"}\nvm = "lab-vm-01"\n'
+    )
+    doc = config.load(path)
+    assert config.validate(doc) == []
+    config.assert_valid(doc, path)  # must not raise
+
+
+def test_validate_rejects_unknown_vm_key(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[vm]]\nname = "lab-vm-01"\nssh = "user@192.0.2.10"\nssh_key = "/k"\nhost_ip = "192.0.2.1"\n'
+        'nikcname = "typo"\n'
+    )
+    doc = config.load(path)
+    (violation,) = config.validate(doc)
+    assert violation.table == "vm"
+    assert violation.key == "nikcname"
+
+
 def test_validate_rejects_typoed_match_key(tmp_path):
     """phase-0.1 task 3: a whitelist, not a denylist of the two keys anyone
     thought of -- an unrecognised match key must be rejected, not silently
@@ -164,6 +193,30 @@ def test_validate_rejects_any_mode_value(tmp_path):
     (violation,) = config.validate(doc)
     assert violation.key == "mode"
     assert "ttl" in violation.message
+
+
+def test_validate_rejects_ttl(tmp_path):
+    """PHASE.md 0.5 task 1: `ttl = "30m"` validated at exit 0 while `mode =
+    "ttl"` was rejected -- leases are phase 5, so nothing acts on either."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        'vm = "lab-vm-01"\nttl = "30m"\n'
+    )
+    doc = config.load(path)
+    (violation,) = config.validate(doc)
+    assert violation.key == "ttl"
+    assert "30m" in violation.message
+
+
+def test_validate_rejects_empty_port_table(tmp_path):
+    """PHASE.md 0.5 task 1: `if doc.get("port")` is falsy for an empty
+    [[port]] table, so an empty one slipped through -- presence must be
+    enough to reject, not truthiness."""
+    doc = config.load(_NO_SUCH_FILE)
+    doc["port"] = []
+    (violation,) = config.validate(doc)
+    assert violation.table == "port"
 
 
 def test_permanent_rejection_message_does_not_recommend_ttl(tmp_path):

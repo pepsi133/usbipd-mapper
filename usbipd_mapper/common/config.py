@@ -38,9 +38,15 @@ _REJECTED_MATCH_KEYS = frozenset({"location", "busid"})
 # (non-negotiable 6). A key outside these sets is rejected, not ignored --
 # an ignored `serail` typo silently widens a serial-scoped match to the bare
 # model, which is exactly what non-negotiable 1 forbids.
-_ALLOWED_TOP_LEVEL_TABLES = frozenset({"device", "rule", "port"})
+_ALLOWED_TOP_LEVEL_TABLES = frozenset({"device", "rule", "port", "vm"})
 _ALLOWED_DEVICE_KEYS = frozenset({"name", "match"})
 _ALLOWED_RULE_KEYS = frozenset({"name", "match", "vm", "mode", "ttl"})
+# host/vm.py's VmConfig (ported with the ssh/attach phase). ssh_key_windows
+# and ssh_key_wsl are optional per-context overrides -- one config file is
+# shared by the Windows and WSL entry points, but the two need *different*
+# key files, so `ssh_key` is the fallback for both (see predecessor
+# host/vm.py).
+_ALLOWED_VM_KEYS = frozenset({"name", "ssh", "ssh_key", "ssh_key_windows", "ssh_key_wsl", "host_ip"})
 
 
 def load(path: Path) -> tomlkit.TOMLDocument:
@@ -144,7 +150,7 @@ def validate(doc: tomlkit.TOMLDocument) -> list[Rejection]:
             )
         )
 
-    if doc.get("port"):
+    if "port" in doc:
         rejections.append(
             Rejection(
                 "port",
@@ -153,6 +159,10 @@ def validate(doc: tomlkit.TOMLDocument) -> list[Rejection]:
                 "(see README.md). Remove every [[port]] table.",
             )
         )
+
+    for entry in doc.get("vm", []):
+        name = entry.get("name")
+        rejections.extend(_check_entry_keys("vm", name, entry, _ALLOWED_VM_KEYS))
 
     for entry in doc.get("device", []):
         name = entry.get("name")
@@ -179,6 +189,21 @@ def validate(doc: tomlkit.TOMLDocument) -> list[Rejection]:
                     f"{where} sets mode = {entry.get('mode')!r}, but no scheduling mode is implemented "
                     "in this build -- a rule with no mode line is enrolled on demand, which is the only "
                     "behaviour this build has. Remove the mode line.",
+                )
+            )
+        if "ttl" in entry:
+            # Same reasoning as `mode` above -- leases, `sweep`, and `--ttl`
+            # are phase 5, and a `ttl` line with no daemon or lease engine to
+            # read it would leave an operator believing a mapping expires
+            # when nothing in this build ever schedules that expiry. Reject
+            # until phase 5 re-opens it.
+            where = f"[[rule]] {name!r}" if name else "[[rule]]"
+            rejections.append(
+                Rejection(
+                    "rule",
+                    "ttl",
+                    f"{where} sets ttl = {entry.get('ttl')!r}, but leases are phase 5 and nothing in "
+                    "this build ever acts on a ttl -- remove the ttl line.",
                 )
             )
 
