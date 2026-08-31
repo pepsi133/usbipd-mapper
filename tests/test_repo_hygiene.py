@@ -1,4 +1,5 @@
-"""Repo-hygiene guards (BUILD.md "Repo hygiene", PHASE.md P2-1, PHASE 4 task 1).
+"""Repo-hygiene guards (BUILD.md "Repo hygiene", PHASE.md P2-1, PHASE 4 task 1,
+PHASE 5 task 1).
 
 This repo is public-destined and reads a predecessor archive that is not:
 ``docs/plan/`` and ``docs/evidence/`` there are dense with real serials,
@@ -38,6 +39,40 @@ matching a list of things already seen.
 - A serial number has no reliable shape at all (docs/MEASURED.md "Identity"
   -- some are plain digits, some alphanumeric) and is not checked here by
   design; nothing structural distinguishes a real one from a placeholder.
+
+PHASE 5 task 1 closes the serial gap above -- not with more shape rules, but
+by dropping shape entirely for a source that is authoritative instead:
+``LOCAL.md``, gitignored, current by construction (the user edits it directly
+when a device changes), and already the enumeration of every real serial,
+hostname and username this project's hardware work ever touches. The four
+prior leaks were all real serials with no distinguishing shape reaching a
+*tracked* file; ``LOCAL.md`` names every one of them in one place, so this
+denylist maintains itself as the user's hardware changes instead of growing
+one entry at a time inside this test.
+
+Parsed narrowly, not "every backtick-quoted token in the file": several
+``LOCAL.md`` cells are generic paths and binary names (`usbipd.exe`,
+``%APPDATA%\\...\\config.toml``) that legitimately also appear, unmodified, in
+this repo's own tracked docs and source -- denylisting those would fail the
+guard on a clean checkout. Only the "Hosts" table's hostname/username cells
+and the "Safe test devices" table's serial column are pulled.
+
+The Silicon Labs CP2102 factory-default serial (``LOCAL.md``'s own "factory
+default" note on that row) is deliberately excluded: docs/MEASURED.md already
+documents that exact value, publicly, as a known manufacturer default that
+identifies no specific unit -- the opposite of the four real leaks this guard
+exists to catch, which each named one physical device. Excluded by reading
+the "factory default" annotation off the row, not by hardcoding the value
+itself, so a second colliding-by-default device added later is excluded the
+same way without editing this file.
+
+Known false-positive risk, inherent to literal denylisting: a value that
+happens to double as public information (e.g. a guest login name that is
+also a well-known Linux distribution) would flag a legitimate mention of that
+public fact as if it were the private one. Not observed in this repo today
+(checked at the time this guard was written); if it ever fires on one,
+that's the tradeoff, not a bug -- rename the false positive's cause in
+prose, don't weaken the guard.
 """
 
 from __future__ import annotations
@@ -46,6 +81,8 @@ import ipaddress
 import re
 import subprocess
 from pathlib import Path
+
+import pytest
 
 _FORBIDDEN_RE = re.compile(r"PLAN D\d|PLAN §|phase-\d")
 
@@ -179,3 +216,93 @@ def test_user_at_host_strings_use_documented_placeholders():
                     f"like a placeholder (lowercase letters, digits, hyphens, e.g. 'lab-vm-01'): {line.strip()}"
                 )
     assert not hits, "non-placeholder user@host string(s) found:\n" + "\n".join(hits)
+
+
+_LOCAL_MD = _REPO_ROOT / "LOCAL.md"
+
+
+def _table_rows(block: str, ncols: int) -> list[list[str]]:
+    """Pipe-table data rows in ``block`` with exactly ``ncols`` cells.
+
+    Drops the blank/dashed markdown separator row and any row whose cell
+    count doesn't match -- this is a two-table file, not a general markdown
+    parser, and being strict about shape here is what keeps a header like
+    ``| Device | Serial | Notes |`` out of the identifier list below (it's
+    filtered separately, by name, since it has no dash row to key off).
+    """
+    rows = []
+    for line in block.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) != ncols:
+            continue
+        if all(re.fullmatch(r"-*", c) for c in cells):
+            continue
+        if not any(cells):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def _local_md_identifiers(text: str) -> list[tuple[str, str]]:
+    """``[(value, source), ...]`` for every hostname/username/serial
+    ``LOCAL.md``'s "Hosts" and "Safe test devices" tables enumerate.
+
+    See the module docstring for why this is narrower than "every
+    backtick-quoted token in the file".
+    """
+    identifiers: list[tuple[str, str]] = []
+
+    hosts_match = re.search(r"## Hosts\n(.*?)(?:\n##|\Z)", text, re.S)
+    if hosts_match:
+        for label, value in _table_rows(hosts_match.group(1), ncols=2):
+            value = value.strip("`")
+            if label == "Windows host":
+                identifiers.append((value, "LOCAL.md Hosts: Windows host"))
+            elif label == "Guest":
+                for token in value.split(","):
+                    token = token.strip().strip("`")
+                    if not token:
+                        continue
+                    if "@" in token:
+                        user, host = token.split("@", 1)
+                        identifiers.append((user, "LOCAL.md Hosts: Guest username"))
+                        identifiers.append((host, "LOCAL.md Hosts: Guest address"))
+                    else:
+                        identifiers.append((token, "LOCAL.md Hosts: Guest hostname"))
+            elif label == "Host IP on the guest network":
+                identifiers.append((value, "LOCAL.md Hosts: host IP"))
+
+    devices_match = re.search(r"## Safe test devices\n(.*?)(?:\n##|\Z)", text, re.S)
+    if devices_match:
+        for device, serial, notes in _table_rows(devices_match.group(1), ncols=3):
+            if device == "Device":  # header row -- no dash row to filter it by name
+                continue
+            serial = serial.strip("`")
+            if serial and "factory default" not in notes.lower():
+                identifiers.append((serial, f"LOCAL.md Safe test devices: {device} serial"))
+
+    return [(value, source) for value, source in identifiers if value]
+
+
+def test_local_md_identifiers_are_absent_from_tracked_files():
+    """PHASE 5 task 1: the fourth identifier leak in a row was a real serial
+    ``LOCAL.md`` already enumerated. Denylist it from that source directly
+    instead of adding one more remembered string here."""
+    if not _LOCAL_MD.exists():
+        pytest.skip(
+            "LOCAL.md is absent (fresh clone or CI) -- the identifier guard "
+            "has no input to check, so it is skipped, not silently passed."
+        )
+
+    identifiers = _local_md_identifiers(_LOCAL_MD.read_text())
+    assert identifiers, "LOCAL.md exists but the guard extracted zero identifiers from it -- check its table shape hasn't changed"
+
+    hits: list[str] = []
+    for path, lineno, line in _iter_lines():
+        for value, source in identifiers:
+            if value in line:
+                hits.append(f"{path.relative_to(_REPO_ROOT)}:{lineno}: contains {source} value {value!r}: {line.strip()}")
+    assert not hits, "LOCAL.md-enumerated identifier(s) found in tracked files:\n" + "\n".join(hits)
