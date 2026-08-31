@@ -1,11 +1,12 @@
 """Argparse tree, dispatch, and ``--json``/exit-code handling.
 
-Phases 0-1 declare the read-only inspection commands (``list``, ``doctor``,
-``match``, ``history``) plus ``name``, the only command in this range that
-writes anything (``config.toml``, and only when the user runs it). The rest
-of the v1 CLI surface (enroll, release, attach, detach, sweep, status, the
-guest client, sync) is explicitly out of scope until its own phase lands
-(PHASE.md "Explicitly NOT in this phase").
+Phases 0-1 declared the read-only inspection commands (``list``, ``doctor``,
+``match``, ``history``) plus ``name``, the only command in that range that
+writes anything (``config.toml``, and only when the user runs it). Phase 2
+adds ``enroll``/``release`` — the first commands that touch live host state,
+both elevated. The rest of the v1 CLI surface (attach, detach, sweep,
+status, the guest client, sync) is still explicitly out of scope until its
+own phase lands (PHASE.md "Explicitly NOT in this phase").
 """
 
 from __future__ import annotations
@@ -16,10 +17,12 @@ from typing import Any, Sequence
 
 from . import context, errors
 from .commands import doctor as doctor_cmd
+from .commands import enroll as enroll_cmd
 from .commands import history as history_cmd
 from .commands import list as list_cmd
 from .commands import match as match_cmd
 from .commands import name as name_cmd
+from .commands import release as release_cmd
 from .common import result
 
 
@@ -61,6 +64,16 @@ def build_parser() -> CLIParser:
 
     subparsers.add_parser("history", help="show every device this tool has ever seen")
 
+    enroll_parser = subparsers.add_parser(
+        "enroll", help="create (or adopt) an AutoBind policy for a device — elevated"
+    )
+    enroll_parser.add_argument("selector", help="a device name, busid, vid:pid, or vid:pid/serial")
+
+    release_parser = subparsers.add_parser(
+        "release", help="remove a device's AutoBind policy and unbind it — elevated"
+    )
+    release_parser.add_argument("selector", help="a device name, busid, vid:pid, or vid:pid/serial")
+
     return parser
 
 
@@ -75,6 +88,10 @@ def dispatch(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, A
         return name_cmd.handle(args, info)
     if args.command == "history":
         return history_cmd.handle(args, info)
+    if args.command == "enroll":
+        return enroll_cmd.handle(args, info)
+    if args.command == "release":
+        return release_cmd.handle(args, info)
     raise AssertionError(f"unhandled command: {args.command!r}")  # pragma: no cover - argparse restricts choices
 
 
@@ -104,6 +121,12 @@ def render_human(command: str, envelope: dict[str, Any]) -> None:
         return
     if command == "history":
         print(history_cmd.render(data))
+        return
+    if command == "enroll":
+        print(enroll_cmd.render(data))
+        return
+    if command == "release":
+        print(release_cmd.render(data))
         return
     raise AssertionError(f"unhandled command: {command!r}")  # pragma: no cover
 

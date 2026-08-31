@@ -1,16 +1,23 @@
-"""Shared read-only plumbing for ``list`` and ``doctor`` (phase 0).
+"""Shared plumbing for every command that reads device state.
 
-Both commands need the same three sources — live devices, the raw
-``usbipd policy list`` text, and the inherited ``state.json`` — so gathering
-them lives in one place. Neither command writes any of it back: phase 0 is
-read-only host adoption, so ``config.toml`` and ``state.json`` are loaded
-here and never saved (BUILD.md "Phase 0": "Nothing in this phase writes to
-the host").
+``list``/``doctor``/``match``/``history`` use :func:`gather` — read-only,
+loading ``config.toml`` leniently and never touching ``state.json`` (phase 0:
+"Nothing in this phase writes to the host"). ``enroll``/``release`` (phase 2)
+use :func:`refresh` instead: it merges the live read into ``state.json`` and
+saves it, and loads config with :func:`config_mod.load_strict` rather than
+tolerating a rejected one, per BUILD.md's fixed strict/lenient boundary
+("Which commands are strict is a fixed boundary, not a per-command choice" —
+every command that acts uses ``load_strict``). ``enrollment.adopt`` also
+depends on this merge having already happened: it looks up the device's own
+``state.json`` record by id, which only exists once :func:`refresh` has
+written it.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 import tomlkit
 
@@ -104,3 +111,58 @@ def collision_warnings(devices: list[Device]) -> list[str]:
             "a config entry matching on this serial alone cannot tell them apart"
         )
     return warnings
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+@dataclass
+class Refreshed:
+    devices: list[Device]
+    # The whole of state.json, not just its records -- a mutating command
+    # must save it back through :func:`~..common.store.save`, which takes a
+    # StateDoc (leases/pending/extra included) so nothing this build doesn't
+    # model gets dropped on a round trip (non-negotiable 6).
+    state: store_mod.StateDoc
+    config_doc: tomlkit.TOMLDocument
+    config_path: Path
+    protected: dict[str, protect_mod.ProtectedEntry]
+    # The raw ``usbipd policy list`` text this refresh derived the four-state
+    # value from. Kept rather than dropped, since ``host/enrollment.py`` and
+    # ``host/policy.py`` need the GUID covering a busid, not just whether one
+    # exists, and re-reading it would be a second subprocess call describing
+    # the same instant.
+    policy_text: str = ""
+
+    @property
+    def records(self) -> dict[str, store_mod.HistoryRecord]:
+        return self.state.records
+
+
+def refresh(info: context.RuntimeInfo) -> Refreshed:
+    """Read live device state, merge it into history, save, and load config
+    strictly.
+
+    Unlike :func:`gather`, this is for a command that is about to *act*
+    (``enroll``/``release``): it writes the merged ``state.json`` back so a
+    freshly-seen device has a record :func:`~..host.enrollment.adopt` can
+    write ``policy_guid`` onto, and it refuses to run at all against a
+    rejected config (``config_mod.load_strict``, non-negotiable 6) rather
+    than degrading the way the read-only commands do.
+    """
+    exe = usbipd.find_usbipd_exe()
+    raw_devices = usbipd.state(exe)
+    policy_text = usbipd.policy_list_text(exe)
+    devices = [Device.from_raw(raw, policy_text) for raw in raw_devices]
+
+    store_path = info.config_dir / store_mod.STATE_FILENAME
+    state = store_mod.load(store_path)
+    state.records = store_mod.update(state.records, devices, now_iso())
+    store_mod.save(store_path, state)
+
+    config_path = info.config_dir / config_mod.CONFIG_FILENAME
+    config_doc = config_mod.load_strict(config_path)
+    protected = protect_mod.merge(config_mod.protected_entries(config_doc))
+
+    return Refreshed(devices, state, config_doc, config_path, protected, policy_text)

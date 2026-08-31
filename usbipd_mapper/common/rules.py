@@ -42,9 +42,12 @@ def durable_match_for(dev: Device, devices: list[Device]) -> dict[str, str]:
         reason = "no serial at all" if not dev.serial else "a Windows port-path tail, not a real serial"
         raise errors.NoDurableMatchError(
             f"{dev.vid_pid} at {dev.busid or dev.id} has {reason}, so no match can be written for this "
-            f"specific unit. Your options: match on vid_pid alone (matches every {dev.vid_pid} device, "
-            "stated plainly because two same-model devices with no serial cannot be told apart), or use "
-            "a device that has a real, unique serial.",
+            "specific unit. This command will not write a match on vid_pid alone -- that would cover "
+            f"every {dev.vid_pid} device, stated plainly because two same-model devices with no serial "
+            "cannot be told apart. If that model-wide reach is what you want, hand-write it into "
+            f"config.toml yourself: [[device]] name = \"...\" match = {{vid_pid = \"{dev.vid_pid}\"}} -- "
+            "there is no flag for this, deliberately. Otherwise, use a device that has a real, unique "
+            "serial.",
             detail={"vid_pid": dev.vid_pid, "busid": dev.busid, "serial": dev.serial, "id": dev.id},
         )
 
@@ -55,9 +58,11 @@ def durable_match_for(dev: Device, devices: list[Device]) -> dict[str, str]:
         raise errors.NoDurableMatchError(
             f"{dev.vid_pid} serial {dev.serial!r} is also reported by another connected unit "
             f"(busid(s) {', '.join(colliding_busids)}), so it does not discriminate this device from "
-            f"that one -- a factory-default serial shared by two units cannot be told apart. Your "
-            f"options: match on vid_pid alone (matches every {dev.vid_pid} device), or use a device "
-            "that has a real, unique serial.",
+            "that one -- a factory-default serial shared by two units cannot be told apart. This "
+            f"command will not write a match on vid_pid alone -- that would cover every {dev.vid_pid} "
+            "device. If that model-wide reach is what you want, hand-write it into config.toml "
+            f"yourself: [[device]] name = \"...\" match = {{vid_pid = \"{dev.vid_pid}\"}} -- there is no "
+            "flag for this, deliberately. Otherwise, use a device that has a real, unique serial.",
             detail={"vid_pid": dev.vid_pid, "serial": dev.serial, "colliding_busids": colliding_busids},
         )
 

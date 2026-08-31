@@ -4,10 +4,13 @@ Windows/WSL only. From WSL, ``usbipd.exe`` is called directly: it is on
 ``PATH`` via WSL interop, and routing through ``powershell.exe`` is slower
 and mangles quoting.
 
-Phase 0 ports only the unelevated read-only surface (``state``, ``list``,
+Phase 0 ported only the unelevated read-only surface (``state``, ``list``,
 ``policy list``) per docs/MEASURED.md's privilege boundary. ``bind``,
 ``unbind``, ``policy add`` and ``policy remove`` all need Administrator and
-are phase 2 (host/elevate.py) — nothing here calls them.
+go through ``host/elevate.py`` instead — nothing here calls them. ``detach``
+is the one write op that needs no elevation (docs/MEASURED.md "Privilege
+boundary": "``detach`` being unelevated is why lease expiry never raises a
+UAC prompt"), so it lives here rather than behind the elevation runner.
 """
 
 from __future__ import annotations
@@ -107,6 +110,15 @@ def list_text(exe: Path) -> str:
     """Raw text of ``usbipd list`` — kept for ``doctor``/debugging only.
     Device state is derived from :func:`state`, not this."""
     return _run(exe, ["list"])
+
+
+def detach(exe: Path, busid: str) -> None:
+    """``usbipd detach --busid <B>``. Unelevated (docs/MEASURED.md "Privilege
+    boundary") — releasing an attachment never needs the UAC prompt that
+    ``unbind``/``policy remove`` do. Leaves the device ``Shared``, not
+    ``NotShared``: the AutoBind policy persists, so a full ``release`` still
+    has to ``unbind`` and ``policy remove`` afterward."""
+    _run(exe, ["detach", "--busid", busid])
 
 
 def policy_list_text(exe: Path) -> str:

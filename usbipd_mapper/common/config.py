@@ -339,7 +339,13 @@ def set_device_name(doc: tomlkit.TOMLDocument, dev: Device, match: dict[str, str
     for key, value in match.items():
         match_table[key] = value
     table["match"] = match_table
-    _aot(doc, "device").append(table)
+    aot = _aot(doc, "device")
+    if len(aot):
+        # A blank line between entries -- appending flush against the
+        # previous `[[device]]` table is valid TOML but reads as one run-on
+        # block once there are more than one or two (PHASE.md P1-2).
+        aot[-1].add(tomlkit.nl())
+    aot.append(table)
 
 
 def clear_device_name(doc: tomlkit.TOMLDocument, dev: Device) -> bool:

@@ -81,7 +81,7 @@ def _unmanaged_exposed_entry(
             "that can talk to this host's usbipd -- but no policy currently governs that socket. This "
             "tool has a record of enrolling it, so the policy was most likely removed with `usbipd "
             f"policy remove` outside this tool, or moved to cover a different socket. Run "
-            f"`usbipd-mapper enroll {busid}` to re-govern it once enroll is built, or "
+            f"`usbipd-mapper enroll {busid}` to re-govern it, or "
             f"`usbipd unbind --busid {busid}` to withdraw it yourself."
         ),
     }
@@ -166,7 +166,7 @@ def classify(
                     "message": (
                         f"busid {rule.busid} is Allowed/Shared by policy {rule.guid}, which no "
                         "state.json record claims -- bound or shared outside this tool. Run "
-                        f"`usbipd-mapper enroll {rule.busid}` to adopt it once enroll is built, or "
+                        f"`usbipd-mapper enroll {rule.busid}` to adopt it, or "
                         f"`usbipd policy remove --guid {rule.guid}` to drop it now."
                     ),
                 }
@@ -187,15 +187,13 @@ def classify(
             enrolled_now = live_by_id.get(rec.id)
             if enrolled_now is not None:
                 remedy = (
-                    f"Run `usbipd-mapper release {enrolled_now.busid}` once release is built -- the "
-                    "device the policy was created for moved there, and release follows the device, "
-                    "not the socket."
+                    f"Run `usbipd-mapper release {enrolled_now.busid}` -- the device the policy was "
+                    "created for moved there, and release follows the device, not the socket."
                 )
             else:
                 remedy = (
                     "The device it was created for is not plugged in, so there is nothing to release "
-                    f"against yet; plug it back in and run `usbipd-mapper release {rec.id}` once "
-                    "release is built."
+                    f"against; plug it back in and run `usbipd-mapper release {rec.id}`."
                 )
             entries.append(
                 {
@@ -241,8 +239,7 @@ def classify(
                         f"{_describe(occupant.id, occupant.description or None)} -- a reboot can "
                         "renumber the bus underneath a busid-keyed policy (docs/MEASURED.md 'Bus "
                         f"addressing'). Run `usbipd-mapper release {rule.busid}` to drop the stale "
-                        f"policy, or `usbipd-mapper enroll {rule.busid}` to enroll what is there now, "
-                        "once those commands are built."
+                        f"policy, or `usbipd-mapper enroll {rule.busid}` to enroll what is there now."
                     ),
                 }
             )
@@ -326,7 +323,7 @@ def classify(
                     f"{_describe(dev.id, dev.description or None)} is {dev.state} at busid "
                     f"{dev.busid} with no policy rule and no state.json record -- bound or shared "
                     "entirely outside this tool. Run "
-                    f"`usbipd-mapper enroll {dev.busid}` to adopt it once enroll is built, or "
+                    f"`usbipd-mapper enroll {dev.busid}` to adopt it, or "
                     f"`usbipd unbind --busid {dev.busid}` to withdraw it yourself."
                 ),
             }
