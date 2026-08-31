@@ -3,10 +3,10 @@
 Phases 0-1 declared the read-only inspection commands (``list``, ``doctor``,
 ``match``, ``history``) plus ``name``, the only command in that range that
 writes anything (``config.toml``, and only when the user runs it). Phase 2
-adds ``enroll``/``release`` — the first commands that touch live host state,
-both elevated. The rest of the v1 CLI surface (attach, detach, sweep,
-status, the guest client, sync) is still explicitly out of scope until its
-own phase lands (PHASE.md "Explicitly NOT in this phase").
+added ``enroll``/``release``, both elevated. Phase 3 adds ``attach``/
+``detach`` — attach reaches a guest over SSH, detach is unelevated. ``sweep``,
+``status``, the guest client, and ``sync`` are still explicitly out of scope
+until their own phase lands (PHASE.md "Explicitly NOT in this phase").
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ import sys
 from typing import Any, Sequence
 
 from . import context, errors
+from .commands import attach as attach_cmd
+from .commands import detach as detach_cmd
 from .commands import doctor as doctor_cmd
 from .commands import enroll as enroll_cmd
 from .commands import history as history_cmd
@@ -74,6 +76,18 @@ def build_parser() -> CLIParser:
     )
     release_parser.add_argument("selector", help="a device name, busid, vid:pid, or vid:pid/serial")
 
+    attach_parser = subparsers.add_parser(
+        "attach", help="enroll if needed and attach a device to a guest over SSH — elevated on first enroll"
+    )
+    attach_parser.add_argument("selector", help="a device name, busid, vid:pid, or vid:pid/serial")
+    attach_parser.add_argument("--vm", help="the [[vm]] to attach to; else the first matching [[rule]]")
+
+    detach_parser = subparsers.add_parser(
+        "detach", help="detach a device from its guest (stays Shared and enrolled) — unelevated"
+    )
+    detach_parser.add_argument("selector", nargs="?", help="a device name, busid, vid:pid, or vid:pid/serial")
+    detach_parser.add_argument("--all", action="store_true", help="detach every currently-Attached device")
+
     return parser
 
 
@@ -92,6 +106,10 @@ def dispatch(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, A
         return enroll_cmd.handle(args, info)
     if args.command == "release":
         return release_cmd.handle(args, info)
+    if args.command == "attach":
+        return attach_cmd.handle(args, info)
+    if args.command == "detach":
+        return detach_cmd.handle(args, info)
     raise AssertionError(f"unhandled command: {args.command!r}")  # pragma: no cover - argparse restricts choices
 
 
@@ -127,6 +145,12 @@ def render_human(command: str, envelope: dict[str, Any]) -> None:
         return
     if command == "release":
         print(release_cmd.render(data))
+        return
+    if command == "attach":
+        print(attach_cmd.render(data))
+        return
+    if command == "detach":
+        print(detach_cmd.render(data))
         return
     raise AssertionError(f"unhandled command: {command!r}")  # pragma: no cover
 
