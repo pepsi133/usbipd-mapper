@@ -261,3 +261,107 @@ def test_load_strict_passes_a_compliant_scratch_config(tmp_path):
     path.write_text('[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n')
     doc = config.load_strict(path)
     assert config.find_device_name(doc, _dev()) == "d1"
+
+
+# ── [[protect]] schema (PHASE.md task 3) ─────────────────────────────────────
+
+
+def test_protect_table_with_only_allowed_keys_validates_clean():
+    doc = config.load(_NO_SUCH_FILE)
+    doc["protect"] = [{"vid_pid": "aaaa:bbbb", "reason": "test fixture", "protected": True}]
+    assert config.validate(doc) == []
+
+
+def test_protect_table_rejects_unknown_key():
+    doc = config.load(_NO_SUCH_FILE)
+    doc["protect"] = [{"vid_pid": "aaaa:bbbb", "nikcname": "typo"}]
+    (violation,) = config.validate(doc)
+    assert violation.table == "protect"
+    assert violation.key == "nikcname"
+
+
+# ── model-wide detection (PHASE.md task 4) ───────────────────────────────────
+
+
+def test_is_model_wide_true_without_a_serial_key():
+    assert config.is_model_wide({"match": {"vid_pid": "10c4:ea60"}})
+
+
+def test_is_model_wide_false_with_a_serial_key():
+    assert not config.is_model_wide({"match": {"vid_pid": "10c4:ea60", "serial": "0001"}})
+
+
+# ── find_rule_entry mirrors find_device_entry ────────────────────────────────
+
+
+def test_find_rule_entry_matches_first_in_file_order():
+    doc = config.load(_NO_SUCH_FILE)
+    doc["rule"] = [
+        {"name": "r1", "match": {"vid_pid": "10c4:ea60"}},
+        {"name": "r2", "match": {"vid_pid": "10c4:ea60", "serial": "0001"}},
+    ]
+    entry = config.find_rule_entry(doc, _dev())
+    assert entry["name"] == "r1"
+
+
+def test_find_rule_entry_none_when_nothing_matches():
+    doc = config.load(_NO_SUCH_FILE)
+    assert config.find_rule_entry(doc, _dev()) is None
+
+
+# ── all_names / set_device_name / clear_device_name (PHASE.md task 5) ───────
+
+
+def test_all_names_collects_device_names_only():
+    doc = config.load(_NO_SUCH_FILE)
+    doc["device"] = [{"name": "d1", "match": {"vid_pid": "10c4:ea60"}}]
+    assert config.all_names(doc) == {"d1"}
+
+
+def test_set_device_name_adds_a_new_entry():
+    doc = config.load(_NO_SUCH_FILE)
+    config.set_device_name(doc, _dev(), {"vid_pid": "10c4:ea60", "serial": "0001"}, "bench-3v3")
+    assert config.find_device_name(doc, _dev()) == "bench-3v3"
+
+
+def test_set_device_name_overwrites_an_existing_entry_in_place():
+    doc = config.load(_NO_SUCH_FILE)
+    doc["device"] = [{"name": "old-name", "match": {"vid_pid": "10c4:ea60", "serial": "0001"}}]
+    config.set_device_name(doc, _dev(), {"vid_pid": "10c4:ea60", "serial": "0001"}, "new-name")
+    assert len(doc["device"]) == 1
+    assert config.find_device_name(doc, _dev()) == "new-name"
+
+
+def test_clear_device_name_removes_the_entry_and_reports_it_existed():
+    doc = config.load(_NO_SUCH_FILE)
+    doc["device"] = [{"name": "d1", "match": {"vid_pid": "10c4:ea60", "serial": "0001"}}]
+    assert config.clear_device_name(doc, _dev()) is True
+    assert config.find_device_name(doc, _dev()) is None
+
+
+def test_clear_device_name_is_false_when_nothing_to_clear():
+    doc = config.load(_NO_SUCH_FILE)
+    assert config.clear_device_name(doc, _dev()) is False
+
+
+def test_save_preserves_comments_and_formatting(tmp_path):
+    """PHASE.md acceptance 5: writing to a scratch config that has comments
+    and alignment must leave both intact."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "# a hand-edited config, please keep this comment\n\n"
+        '[[vm]]\nname    = "lab-vm-01"   # aligned on purpose\nssh     = "user@192.0.2.10"\n'
+        'ssh_key = "/home/user/.ssh/id_ed25519"\nhost_ip = "192.0.2.1"\n'
+    )
+    doc = config.load_strict(path)
+    config.set_device_name(doc, _dev(), {"vid_pid": "10c4:ea60", "serial": "0001"}, "bench-3v3")
+    config.save(path, doc)
+
+    text = path.read_text()
+    assert "# a hand-edited config, please keep this comment" in text
+    assert "# aligned on purpose" in text
+    assert 'ssh_key = "/home/user/.ssh/id_ed25519"' in text
+    assert 'name = "bench-3v3"' in text
+
+    reloaded = config.load_strict(path)
+    assert config.find_device_name(reloaded, _dev()) == "bench-3v3"

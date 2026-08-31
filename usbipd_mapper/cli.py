@@ -1,10 +1,11 @@
 """Argparse tree, dispatch, and ``--json``/exit-code handling.
 
-Phase 0 declares only the commands it implements — ``list`` and ``doctor``.
-The full v1 CLI surface (enroll, release, attach, detach, sweep, status,
-history, match, name, the guest client, sync) is explicitly out of scope for
-this phase (PHASE.md "Explicitly NOT in this phase") and is added, command by
-command, as each one's phase lands.
+Phases 0-1 declare the read-only inspection commands (``list``, ``doctor``,
+``match``, ``history``) plus ``name``, the only command in this range that
+writes anything (``config.toml``, and only when the user runs it). The rest
+of the v1 CLI surface (enroll, release, attach, detach, sweep, status, the
+guest client, sync) is explicitly out of scope until its own phase lands
+(PHASE.md "Explicitly NOT in this phase").
 """
 
 from __future__ import annotations
@@ -15,7 +16,10 @@ from typing import Any, Sequence
 
 from . import context, errors
 from .commands import doctor as doctor_cmd
+from .commands import history as history_cmd
 from .commands import list as list_cmd
+from .commands import match as match_cmd
+from .commands import name as name_cmd
 from .common import result
 
 
@@ -47,6 +51,16 @@ def build_parser() -> CLIParser:
     subparsers.add_parser("list", help="list every device usbipd currently reports")
     subparsers.add_parser("doctor", help="inventory the host and report enrollment drift")
 
+    match_parser = subparsers.add_parser("match", help="show which config entry matches a device, and why")
+    match_parser.add_argument("selector", nargs="?", help="a device name, busid, vid:pid, or vid:pid/serial")
+
+    name_parser = subparsers.add_parser("name", help="assign (or clear) a friendly name for a device")
+    name_parser.add_argument("selector", help="a busid, vid:pid, or vid:pid/serial identifying the device")
+    name_parser.add_argument("name", nargs="?", help="the name to assign")
+    name_parser.add_argument("--clear", action="store_true", help="remove the device's configured name instead")
+
+    subparsers.add_parser("history", help="show every device this tool has ever seen")
+
     return parser
 
 
@@ -55,6 +69,12 @@ def dispatch(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, A
         return list_cmd.handle(args, info)
     if args.command == "doctor":
         return doctor_cmd.handle(args, info)
+    if args.command == "match":
+        return match_cmd.handle(args, info)
+    if args.command == "name":
+        return name_cmd.handle(args, info)
+    if args.command == "history":
+        return history_cmd.handle(args, info)
     raise AssertionError(f"unhandled command: {args.command!r}")  # pragma: no cover - argparse restricts choices
 
 
@@ -70,6 +90,20 @@ def render_human(command: str, envelope: dict[str, Any]) -> None:
         return
     if command == "doctor":
         print(doctor_cmd.render(data))
+        return
+    if command == "match":
+        if "device" in data:
+            print(match_cmd.render_device(data["device"]))
+        elif data["devices"]:
+            print(match_cmd.render_table(data["devices"]))
+        else:
+            print("no connected devices")
+        return
+    if command == "name":
+        print(name_cmd.render(data))
+        return
+    if command == "history":
+        print(history_cmd.render(data))
         return
     raise AssertionError(f"unhandled command: {command!r}")  # pragma: no cover
 

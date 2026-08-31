@@ -17,6 +17,7 @@ serial, or a bare ``vid_pid``.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,7 @@ _REJECTED_MATCH_KEYS = frozenset({"location", "busid"})
 # (non-negotiable 6). A key outside these sets is rejected, not ignored --
 # an ignored `serail` typo silently widens a serial-scoped match to the bare
 # model, which is exactly what non-negotiable 1 forbids.
-_ALLOWED_TOP_LEVEL_TABLES = frozenset({"device", "rule", "port", "vm"})
+_ALLOWED_TOP_LEVEL_TABLES = frozenset({"device", "rule", "port", "vm", "protect"})
 _ALLOWED_DEVICE_KEYS = frozenset({"name", "match"})
 _ALLOWED_RULE_KEYS = frozenset({"name", "match", "vm", "mode", "ttl"})
 # host/vm.py's VmConfig (ported with the ssh/attach phase). ssh_key_windows
@@ -47,6 +48,11 @@ _ALLOWED_RULE_KEYS = frozenset({"name", "match", "vm", "mode", "ttl"})
 # key files, so `ssh_key` is the fallback for both (see predecessor
 # host/vm.py).
 _ALLOWED_VM_KEYS = frozenset({"name", "ssh", "ssh_key", "ssh_key_windows", "ssh_key_wsl", "host_ip"})
+# common/protect.py's built-in denylist, extensible from config (non-
+# negotiable 3). Same shape as `_ALLOWED_VM_KEYS` -- a whitelist, not a
+# denylist of the keys anyone thought of, same as everywhere else in this
+# module.
+_ALLOWED_PROTECT_KEYS = frozenset({"vid_pid", "reason", "protected"})
 
 
 def load(path: Path) -> tomlkit.TOMLDocument:
@@ -164,6 +170,10 @@ def validate(doc: tomlkit.TOMLDocument) -> list[Rejection]:
         name = entry.get("name")
         rejections.extend(_check_entry_keys("vm", name, entry, _ALLOWED_VM_KEYS))
 
+    for entry in doc.get("protect", []):
+        name = entry.get("vid_pid")
+        rejections.extend(_check_entry_keys("protect", name, entry, _ALLOWED_PROTECT_KEYS))
+
     for entry in doc.get("device", []):
         name = entry.get("name")
         rejections.extend(_check_entry_keys("device", name, entry, _ALLOWED_DEVICE_KEYS))
@@ -248,8 +258,9 @@ def _match_matches(match: dict[str, Any], dev: Device) -> bool:
     return True
 
 
-def find_device_name(doc: tomlkit.TOMLDocument, dev: Device) -> str | None:
-    """The ``[[device]]`` name for ``dev``, or ``None``.
+def find_device_entry(doc: tomlkit.TOMLDocument, dev: Device) -> Any | None:
+    """The first ``[[device]]`` entry matching ``dev``, in file order, or
+    ``None`` (non-negotiable 5: config order, first match wins).
 
     An entry whose ``match`` uses a rejected key (``location``/``busid``) is
     skipped rather than raising — this lookup must keep working for every
@@ -261,5 +272,95 @@ def find_device_name(doc: tomlkit.TOMLDocument, dev: Device) -> str | None:
         if _REJECTED_MATCH_KEYS & match.keys():
             continue
         if _match_matches(match, dev):
-            return entry.get("name")
+            return entry
     return None
+
+
+def find_device_name(doc: tomlkit.TOMLDocument, dev: Device) -> str | None:
+    """The ``[[device]]`` name for ``dev``, or ``None``. See
+    :func:`find_device_entry`."""
+    entry = find_device_entry(doc, dev)
+    return entry.get("name") if entry is not None else None
+
+
+def find_rule_entry(doc: tomlkit.TOMLDocument, dev: Device) -> Any | None:
+    """The first ``[[rule]]`` entry matching ``dev``, in file order, or
+    ``None`` -- same matching and same rejected-key skip as
+    :func:`find_device_entry`, since a rule's ``match`` table uses the exact
+    same schema."""
+    for entry in doc.get("rule", []):
+        match = dict(entry.get("match", {}))
+        if _REJECTED_MATCH_KEYS & match.keys():
+            continue
+        if _match_matches(match, dev):
+            return entry
+    return None
+
+
+def is_model_wide(entry: Any) -> bool:
+    """Does ``entry`` (a ``[[device]]``/``[[rule]]`` entry) match on the bare
+    ``vid_pid`` alone -- covering every device of that model, not just one
+    (non-negotiable 1)? A ``match`` with a ``serial`` key is scoped to one
+    unit; without one, it isn't."""
+    return "serial" not in dict(entry.get("match", {}))
+
+
+def all_names(doc: tomlkit.TOMLDocument) -> set[str]:
+    """Every ``[[device]]`` name already in use -- the set a new name must
+    not collide with."""
+    return {e.get("name") for e in doc.get("device", []) if e.get("name")}
+
+
+def protected_entries(doc: tomlkit.TOMLDocument) -> list[dict[str, Any]]:
+    return [dict(e) for e in doc.get("protect", [])]
+
+
+def _aot(doc: tomlkit.TOMLDocument, key: str) -> Any:
+    if key not in doc:
+        doc[key] = tomlkit.aot()
+    return doc[key]
+
+
+def set_device_name(doc: tomlkit.TOMLDocument, dev: Device, match: dict[str, str], name: str) -> None:
+    """Add or overwrite the ``[[device]]`` entry naming ``dev``.
+
+    ``match`` is the durable match to persist -- built by
+    ``common.rules.durable_match_for``, which is the only place allowed to
+    decide it (non-negotiable 1: a caller here never invents a busid/location
+    fallback of its own).
+    """
+    entry = find_device_entry(doc, dev)
+    if entry is not None:
+        entry["name"] = name
+        return
+    table = tomlkit.table()
+    table["name"] = name
+    match_table = tomlkit.inline_table()
+    for key, value in match.items():
+        match_table[key] = value
+    table["match"] = match_table
+    _aot(doc, "device").append(table)
+
+
+def clear_device_name(doc: tomlkit.TOMLDocument, dev: Device) -> bool:
+    """Remove ``dev``'s ``[[device]]`` entry, if any. Returns whether one existed."""
+    devices = doc.get("device")
+    if not devices:
+        return False
+    for i, entry in enumerate(devices):
+        if _match_matches(dict(entry.get("match", {})), dev):
+            del devices[i]
+            return True
+    return False
+
+
+def save(path: Path, doc: tomlkit.TOMLDocument) -> None:
+    """Atomic write via temp-file + ``os.replace`` (mirrors ``common.store``
+    -- Windows and WSL share this directory, see ``context.py``). Written
+    with ``tomlkit.dumps`` so comments and formatting survive untouched
+    (non-negotiable-adjacent: ``name`` is the only command in this phase that
+    writes ``config.toml``, and a human hand-edited it)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    tmp_path.write_text(tomlkit.dumps(doc))
+    os.replace(tmp_path, path)

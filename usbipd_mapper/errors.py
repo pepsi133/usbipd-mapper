@@ -123,6 +123,19 @@ class ConfigError(UsbipdMapperError):
     code = "config_rejected"
 
 
+class NoDurableMatchError(UsbipdMapperError):
+    """Refused: the device has no serial that can carry a durable match
+    (non-negotiable 1) -- absent, a Windows port-path tail, or a real serial
+    that collides with another currently-connected unit of the same model.
+    ``detail`` carries enough to name the options: a bare ``vid_pid`` match
+    (covers every device of that model) or a unit with a real, discriminating
+    serial. Distinct exit code so a caller can tell this apart from every
+    other refusal in the table."""
+
+    exit_code = 10
+    code = "no_durable_match"
+
+
 class StateError(UsbipdMapperError):
     """``state.json`` (non-negotiable 6) carries a device record missing a
     field this build requires to construct it -- hand-edited, or written by

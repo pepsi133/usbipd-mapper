@@ -17,6 +17,7 @@ import tomlkit
 from .. import context, errors
 from ..common import config as config_mod
 from ..common import identity
+from ..common import protect as protect_mod
 from ..common import store as store_mod
 from ..common.device import Device
 from ..host import usbipd
@@ -30,6 +31,28 @@ class Snapshot:
     # `None` when the config was rejected — see `config_error` for why.
     config_doc: tomlkit.TOMLDocument | None
     config_error: errors.ConfigError | None
+
+
+def live_devices(info: context.RuntimeInfo) -> tuple[list[Device], str]:
+    """The current ``usbipd state`` snapshot, read-only. Split out of
+    :func:`gather` so a command that acts on config (``name``, which must
+    use ``load_strict`` rather than ``gather``'s lenient load — non-
+    negotiable 6) can still get the same live device read without
+    duplicating the ``usbipd`` calls."""
+    exe = usbipd.find_usbipd_exe()
+    raw_devices = usbipd.state(exe)
+    policy_text = usbipd.policy_list_text(exe)
+    devices = [Device.from_raw(raw, policy_text) for raw in raw_devices]
+    return devices, policy_text
+
+
+def protected(doc: tomlkit.TOMLDocument | None) -> dict[str, protect_mod.ProtectedEntry]:
+    """The merged protected-device set for ``doc`` (non-negotiable 3) -- the
+    built-in denylist alone when ``doc`` is ``None`` (a rejected config
+    degrades the same way ``list``/``doctor`` already do: name lookups are
+    lost, but the denylist -- being built-in -- is never silently weakened by
+    a bad config)."""
+    return protect_mod.merge(config_mod.protected_entries(doc) if doc is not None else [])
 
 
 def gather(info: context.RuntimeInfo) -> Snapshot:
@@ -47,10 +70,7 @@ def gather(info: context.RuntimeInfo) -> Snapshot:
     entries rather than dying on them (PHASE.md 0.8) — ``list`` degrades the
     same way, simply showing no configured name until the config is fixed.
     """
-    exe = usbipd.find_usbipd_exe()
-    raw_devices = usbipd.state(exe)
-    policy_text = usbipd.policy_list_text(exe)
-    devices = [Device.from_raw(raw, policy_text) for raw in raw_devices]
+    devices, policy_text = live_devices(info)
 
     state_path = info.config_dir / store_mod.STATE_FILENAME
     state = store_mod.load(state_path)
