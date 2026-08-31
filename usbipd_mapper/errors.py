@@ -6,10 +6,12 @@ code raises one of these instead of calling ``sys.exit`` directly, so
 code and the JSON ``error`` envelope.
 
 The exit codes below are the full v1 contract (BUILD.md non-negotiable 4:
-"Every documented exit code must be reachable by some real path"), declared
-once here even though most of the underlying commands are not implemented
-until a later phase — the point is that the contract does not shift under
-callers as features land.
+"Every documented exit code must be reachable by some real path"). Two
+classes that once lived here — ``NotImplementedYetError`` (7, for a
+subcommand not yet built) and ``InputNeededError`` (8, for a prompt this
+tool refuses to show) — were removed in phase 6: every v1 command is now
+implemented, and no code path anywhere ever prompts, so nothing raised
+either. See ``tests/test_exit_code_contract.py``.
 """
 
 from __future__ import annotations
@@ -92,25 +94,6 @@ class SelectorAmbiguousError(UsbipdMapperError):
 
     exit_code = 6
     code = "ambiguous"
-
-
-class NotImplementedYetError(UsbipdMapperError):
-    """The subcommand exists in the CLI tree but its phase isn't built yet."""
-
-    exit_code = 7
-    code = "not_implemented"
-
-
-class InputNeededError(UsbipdMapperError):
-    """A decision was needed but prompting is disallowed.
-
-    Raised instead of prompting whenever ``--json`` or ``--yes`` is set, or
-    stdin is not a TTY — never hang an agent on an interactive question
-    (non-negotiable 4).
-    """
-
-    exit_code = 8
-    code = "input_needed"
 
 
 class ConfigError(UsbipdMapperError):
