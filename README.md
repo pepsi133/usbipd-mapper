@@ -92,6 +92,12 @@ the exact path it resolved for the context it's running in.
 script or an agent to parse. `-v`/`-vv` add diagnostic detail to stderr,
 never to stdout.
 
+`--json` is a global flag. It goes **before** the command, not after it:
+
+```
+usbipd-mapper --json list
+```
+
 A device **selector** is a configured name, a busid (`3-3` — valid only for
 *this* run, never persisted, see below), `vid:pid/serial`, or a bare
 `vid:pid` if it matches exactly one connected device.

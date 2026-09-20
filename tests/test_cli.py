@@ -55,3 +55,17 @@ def test_subprocess_json_bogus_command_parses_and_exits_2():
     envelope = json.loads(proc.stdout)
     assert envelope["ok"] is False
     assert envelope["error"]["code"] == "usage_error"
+
+
+def test_json_after_the_command_is_a_usage_error_and_readme_says_where_it_goes():
+    """closure D11: `--json` is a global flag. It only parses before the
+    command, and the README has to say so with an example."""
+    from pathlib import Path
+
+    code, out, err = run(["list", "--json"])
+    assert code == 2
+    code, _, _ = run(["--json", "list", "--json"])
+    assert code == 2
+    readme = Path(__file__).resolve().parent.parent.joinpath("README.md").read_text()
+    assert "`--json` is a global flag" in readme
+    assert "usbipd-mapper --json list" in readme
