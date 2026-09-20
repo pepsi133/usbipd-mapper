@@ -69,3 +69,16 @@ def test_json_after_the_command_is_a_usage_error_and_readme_says_where_it_goes()
     readme = Path(__file__).resolve().parent.parent.joinpath("README.md").read_text()
     assert "`--json` is a global flag" in readme
     assert "usbipd-mapper --json list" in readme
+
+
+@pytest.mark.parametrize("argv", [["--version"], ["--json", "--version"], ["--version", "list"]])
+def test_version_prints_the_bare_string_and_exits_0(argv):
+    """closure task 5: `--version` prints exactly `0.1.0` to stdout, ignores
+    `--json`, and exits 0."""
+    from usbipd_mapper import __version__
+
+    assert __version__ == "0.1.0"
+    code, out, err = run(argv)
+    assert code == 0
+    assert out == "0.1.0\n"
+    assert err == ""

@@ -46,6 +46,10 @@ why an unelevated background process can clean up after itself. This single
 fact makes a whole class of design possible; do not assume symmetry with
 `attach`.
 
+The `Usbipd.ConnectedClient` claim and release entries (EventId 1 and 2)
+live in the Windows Application log, outside the `usbipd` provider log, so
+a reader that watches only the provider log never sees them.
+
 ## Elevation on Windows
 
 **`Start-Process -Verb RunAs` with `&&` in `-ArgumentList` silently no-ops.**

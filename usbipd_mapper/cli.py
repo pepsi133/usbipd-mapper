@@ -15,7 +15,7 @@ import argparse
 import sys
 from typing import Any, Sequence
 
-from . import context, errors
+from . import __version__, context, errors
 from .commands import attach as attach_cmd
 from .commands import detach as detach_cmd
 from .commands import doctor as doctor_cmd
@@ -54,6 +54,10 @@ def build_parser() -> CLIParser:
         description="Named, rule-driven usbipd-win orchestration.",
     )
     parser.add_argument("--json", action="store_true", help="emit one JSON object on stdout, nothing else")
+    # Bare version string on stdout, exit 0, whatever else is on the line --
+    # argparse's version action prints and raises SystemExit(0), which
+    # main() already turns into the return code.
+    parser.add_argument("--version", action="version", version=__version__, help="print the version and exit")
     parser.add_argument("--config-dir", metavar="DIR", help="override the resolved config directory")
     parser.add_argument("-v", "--verbose", action="count", default=0, help="increase diagnostic verbosity (stderr)")
 

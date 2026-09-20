@@ -37,6 +37,7 @@ guest and runs `usbip attach` there itself, verifying from the host's own
 
 ```
 pip install -e .      # from a checkout; not published to PyPI yet
+pipx install "git+https://github.com/pepsi133/usbipd-mapper.git"
 usbipd-mapper doctor
 ```
 
