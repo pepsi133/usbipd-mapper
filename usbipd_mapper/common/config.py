@@ -196,11 +196,27 @@ def validate(doc: tomlkit.TOMLDocument) -> list[Rejection]:
         rejections.extend(_check_entry_keys("device", name, entry, _ALLOWED_DEVICE_KEYS))
         rejections.extend(_check_match_table("device", name, dict(entry.get("match", {}))))
 
+    vm_names = {e.get("name") for e in doc.get("vm", []) if e.get("name")}
     for entry in doc.get("rule", []):
         name = entry.get("name")
         rejections.extend(_check_entry_keys("rule", name, entry, _ALLOWED_RULE_KEYS))
         rejections.extend(_check_match_table("rule", name, dict(entry.get("match", {}))))
         where = f"[[rule]] {name!r}" if name else "[[rule]]"
+        vm_name = entry.get("vm")
+        if vm_name is not None and vm_name not in vm_names:
+            # closure D9: `attach` resolves the rule's vm through
+            # host/vm.py's find_vm, which used to be the first place a
+            # mistyped name surfaced -- at attach time, after the device
+            # was already resolved. Human intent, so it fails at load.
+            known = f"the configured [[vm]] names are {sorted(vm_names)}" if vm_names else "no [[vm]] is configured"
+            rejections.append(
+                Rejection(
+                    "rule",
+                    "vm",
+                    f"{where} sets vm = {vm_name!r}, but no [[vm]] entry has that name -- {known}. "
+                    "Fix the rule's vm, or add a [[vm]] with that name.",
+                )
+            )
         mode = entry.get("mode")
         if mode is not None and mode not in leases_mod.MODES:
             # Whitelist, not "not one of the two I thought of" -- the

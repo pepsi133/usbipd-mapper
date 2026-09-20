@@ -7,6 +7,10 @@ from usbipd_mapper.common import config, device, identity
 
 _NO_SUCH_FILE = Path("/no/such/usbipd-mapper-config-file.toml")
 
+# closure D9: a [[rule]] must name a configured [[vm]], so every rule fixture
+# below that says vm = "lab-vm-01" carries this entry in front of it.
+_VM = '[[vm]]\nname = "lab-vm-01"\nssh = "user@192.0.2.11"\nhost_ip = "192.0.2.10"\n\n'
+
 
 def _dev(busid="3-3", vid="10c4", pid="ea60", serial="0001"):
     return device.Device(
@@ -67,7 +71,7 @@ def test_validate_rejects_a_mode_this_build_never_implemented(tmp_path):
     own, and there is no daemon here."""
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        _VM + '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nmode = "until_reboot"\n'
     )
     doc = config.load(path)
@@ -81,7 +85,7 @@ def test_validate_accepts_permanent_mode(tmp_path):
     needed) is one of the two modes this build implements."""
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        _VM + '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nmode = "permanent"\n'
     )
     doc = config.load(path)
@@ -91,7 +95,7 @@ def test_validate_accepts_permanent_mode(tmp_path):
 def test_validate_accepts_ttl_mode_with_a_valid_ttl(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        _VM + '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nmode = "ttl"\nttl = "2h"\n'
     )
     doc = config.load(path)
@@ -101,7 +105,7 @@ def test_validate_accepts_ttl_mode_with_a_valid_ttl(tmp_path):
 def test_validate_rejects_ttl_mode_with_no_ttl(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        _VM + '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nmode = "ttl"\n'
     )
     doc = config.load(path)
@@ -112,7 +116,7 @@ def test_validate_rejects_ttl_mode_with_no_ttl(tmp_path):
 def test_validate_rejects_ttl_mode_with_a_malformed_ttl(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        _VM + '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nmode = "ttl"\nttl = "10"\n'
     )
     doc = config.load(path)
@@ -130,7 +134,7 @@ def test_validate_rejects_location_match_key(tmp_path):
 
 def test_validate_rejects_busid_match_key(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text('[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", busid = "3-3"}\nvm = "lab-vm-01"\n')
+    path.write_text(_VM + '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", busid = "3-3"}\nvm = "lab-vm-01"\n')
     doc = config.load(path)
     (violation,) = config.validate(doc)
     assert violation.key == "busid"
@@ -147,7 +151,7 @@ def test_validate_rejects_any_port_table(tmp_path):
 def test_validate_returns_every_violation_in_one_pass(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[port]]\nname = "bench-left"\nbusid = "3-3"\n\n'
+        _VM + '[[port]]\nname = "bench-left"\nbusid = "3-3"\n\n'
         '[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", location = "PCIROOT(0)"}\n\n'
         '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nmode = "until_reboot"\n'
@@ -160,7 +164,7 @@ def test_validate_returns_every_violation_in_one_pass(tmp_path):
 def test_compliant_config_has_no_violations(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n\n'
+        _VM + '[[device]]\nname = "d1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n\n'
         '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\n'
     )
@@ -234,7 +238,7 @@ def test_validate_rejects_ttl(tmp_path):
     "ttl"` was rejected -- leases are phase 5, so nothing acts on either."""
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        _VM + '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nttl = "30m"\n'
     )
     doc = config.load(path)
@@ -259,7 +263,7 @@ def test_unsupported_mode_rejection_names_the_supported_values(tmp_path):
     actually act on, not one this build still rejects."""
     path = tmp_path / "config.toml"
     path.write_text(
-        '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
+        _VM + '[[rule]]\nname = "r1"\nmatch = {vid_pid = "10c4:ea60", serial = "0001"}\n'
         'vm = "lab-vm-01"\nmode = "once"\n'
     )
     doc = config.load(path)
@@ -421,3 +425,30 @@ def test_validate_rejects_a_match_with_no_vid_pid(tmp_path):
     assert "matches nothing" in by_where[("device", "vid_pid")]
     assert ("rule", "vid_pid") in by_where
     assert "'empty-match'" in by_where[("rule", "vid_pid")]
+
+
+# ── closure D9: a rule's vm must name a [[vm]] entry ───────────────────────
+
+
+def test_validate_rejects_a_rule_whose_vm_names_no_vm_entry(tmp_path):
+    """closure D9: `attach` resolves the rule's vm through `find_vm`, which
+    fails at attach time. Catch it at load, naming the rule and the vm."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[vm]]\nname = "lab-vm-01"\nssh = "user@192.0.2.11"\nhost_ip = "192.0.2.10"\n\n'
+        '[[rule]]\nname = "typo-vm"\nmatch = { vid_pid = "10c4:ea60" }\nvm = "lab-vm-1"\n'
+    )
+    rejections = config.validate(config.load(path))
+    (rejection,) = [r for r in rejections if r.table == "rule" and r.key == "vm"]
+    assert "'typo-vm'" in rejection.message
+    assert "'lab-vm-1'" in rejection.message
+    assert "lab-vm-01" in rejection.message
+
+
+def test_validate_accepts_a_rule_whose_vm_exists(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[vm]]\nname = "lab-vm-01"\nssh = "user@192.0.2.11"\nhost_ip = "192.0.2.10"\n\n'
+        '[[rule]]\nname = "ok"\nmatch = { vid_pid = "10c4:ea60" }\nvm = "lab-vm-01"\n'
+    )
+    assert [r for r in config.validate(config.load(path)) if r.key == "vm"] == []
