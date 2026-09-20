@@ -321,3 +321,24 @@ def test_enroll_on_its_own_rule_adopts_quietly(isolated_config_dir, fake_usbipd)
 
     assert code == 0
     assert not any("was recorded for" in w for w in json.loads(out)["warnings"])
+
+
+def test_release_drops_the_lease(fake_usbipd, fake_elevate, isolated_config_dir):
+    """closure D3: a released device has no attachment left for a lease to
+    describe. Before the fix `status` kept showing it as a lease with the
+    anomaly `not attached`, forever."""
+    from usbipd_mapper.common import leases as leases_mod
+
+    fake_usbipd["devices"] = [
+        dict(DEVICE_A, ClientIPAddress="192.0.2.10", PersistedGuid=GUID),
+        DEVICE_ASIX,
+    ]
+    fake_usbipd["policy"] = POLICY_TEXT + f"{GUID}  Allow  AutoBind  3-3  -\n"
+    state_path = isolated_config_dir / "state.json"
+    other = leases_mod.Lease(id="0403:6001/OTHER", busid="6-4", vm="lab-vm-01", mode="permanent", attached_at="x")
+    mine = leases_mod.Lease(id="10c4:ea60/0001", busid="3-3", vm="lab-vm-01", mode="permanent", attached_at="x")
+    leases_mod.save(state_path, [other, mine])
+
+    code, _, _ = run(["--json", "release", "3-3"])
+    assert code == 0
+    assert [lease.id for lease in leases_mod.load(state_path)] == [other.id]

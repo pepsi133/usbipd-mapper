@@ -215,3 +215,13 @@ def test_a_permanent_lease_never_survives_via_this_mechanism():
 @pytest.mark.parametrize("lease_boot,current", [(None, "boot-b"), ("boot-a", None)])
 def test_a_missing_boot_id_on_either_side_decides_nothing(lease_boot, current):
     assert leases_mod.survives_reboot(_lease(boot_id=lease_boot), current) is False
+
+
+# ── closure D3: remove ─────────────────────────────────────────────────────
+
+
+def test_remove_drops_only_the_named_device():
+    keep = leases_mod.Lease(id="0403:6001/AAAA", busid="6-4", vm="lab-vm-01", mode="permanent", attached_at="")
+    gone = leases_mod.Lease(id="10c4:ea60/0001", busid="3-3", vm="lab-vm-01", mode="permanent", attached_at="")
+    assert leases_mod.remove([keep, gone], gone.id) == [keep]
+    assert leases_mod.remove([keep], gone.id) == [keep]

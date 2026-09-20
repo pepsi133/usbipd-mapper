@@ -19,6 +19,7 @@ import argparse
 from typing import Any
 
 from .. import context, errors
+from ..common import leases as leases_mod
 from ..common import result
 from ..common import selector
 from ..common import store as store_mod
@@ -97,6 +98,12 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
             message = f"unbind returned {rc}{access} — {dev.busid} did not reach NotShared"
         raise errors.UsbipdCallError(message, detail=detail)
 
+    # closure D3: the attachment this device's lease described is over, so
+    # the lease leaves with it -- otherwise `status` reports it as
+    # "not attached" forever. Filtered on the same StateDoc the save below
+    # writes, so this stays one read-modify-write through common/store.py.
+    remaining = leases_mod.remove([leases_mod.Lease.from_dict(e) for e in verified.state.leases], dev.id)
+    verified.state.leases = [lease.to_dict() for lease in remaining]
     store_mod.save(info.config_dir / store_mod.STATE_FILENAME, verified.state)
     return result.ok("release", {"released": [{"id": dev.id, "busid": dev.busid}]}, warnings)
 

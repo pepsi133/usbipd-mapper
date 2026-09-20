@@ -267,3 +267,10 @@ def replace(leases: list[Lease], new: Lease) -> list[Lease]:
     device holds at most one lease, and re-attaching replaces rather than
     accumulates."""
     return [lease for lease in leases if lease.id != new.id] + [new]
+
+
+def remove(leases: list[Lease], dev_id: str) -> list[Lease]:
+    """Every lease that isn't about ``dev_id`` (closure D3). ``release``
+    ends the attachment a lease describes, so the lease goes with it --
+    the counterpart of :func:`replace` on the way out."""
+    return [lease for lease in leases if lease.id != dev_id]
