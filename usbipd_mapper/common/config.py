@@ -89,6 +89,20 @@ def _check_match_table(table_name: str, entry_name: str | None, match: dict[str,
     gets told it isn't recognised at all)."""
     rejections = []
     where = f"[[{table_name}]]" + (f" {entry_name!r}" if entry_name else "")
+    if "vid_pid" not in match:
+        # closure D2: `_match_matches` compares vid_pid before anything
+        # else, so a match table without it can never fire. Accepting it
+        # silently would leave the operator with an entry that looks live
+        # and matches nothing.
+        rejections.append(
+            Rejection(
+                table_name,
+                "vid_pid",
+                f"{where} has a match with no vid_pid -- a match without vid_pid matches nothing, "
+                "because every match starts by comparing the device's vid:pid. Add "
+                'vid_pid = "vvvv:pppp" to the match table (keep serial = "..." to scope it to one unit).',
+            )
+        )
     for key in match:
         if key in _ALLOWED_MATCH_KEYS:
             continue

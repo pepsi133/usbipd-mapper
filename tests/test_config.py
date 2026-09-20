@@ -399,3 +399,25 @@ def test_save_preserves_comments_and_formatting(tmp_path):
 
     reloaded = config.load_strict(path)
     assert config.find_device_name(reloaded, _dev()) == "bench-3v3"
+
+
+# ── closure D2: a match with no vid_pid matches nothing ────────────────────
+
+
+def test_validate_rejects_a_match_with_no_vid_pid(tmp_path):
+    """closure D2: `_match_matches` compares vid_pid first, so a match table
+    that carries only a serial -- or nothing at all -- can never fire. It
+    used to validate clean and silently match nothing."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[[device]]\nname = "serial-only"\nmatch = { serial = "0001" }\n\n'
+        '[[rule]]\nname = "empty-match"\nmatch = { }\nvm = "lab-vm-01"\n\n'
+        '[[vm]]\nname = "lab-vm-01"\nssh = "user@192.0.2.11"\nhost_ip = "192.0.2.10"\n'
+    )
+    rejections = config.validate(config.load(path))
+    by_where = {(r.table, r.key): r.message for r in rejections}
+    assert ("device", "vid_pid") in by_where
+    assert "'serial-only'" in by_where[("device", "vid_pid")]
+    assert "matches nothing" in by_where[("device", "vid_pid")]
+    assert ("rule", "vid_pid") in by_where
+    assert "'empty-match'" in by_where[("rule", "vid_pid")]
