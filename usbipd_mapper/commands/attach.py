@@ -21,6 +21,7 @@ printed.
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from typing import Any
 
@@ -37,8 +38,10 @@ from . import enroll as enroll_cmd
 
 # Poll budget for verifying from the host's own state after the SSH attach --
 # a guest-side `usbip attach` can exit 0 without the device actually landing.
-_VERIFY_TIMEOUT = 5.0
-_VERIFY_INTERVAL = 0.3
+# closure D4: 30 s at 1 s. A real attach can take several seconds to show on
+# the host, and the old 5 s budget reported a slow success as a failure.
+_VERIFY_TIMEOUT = 30.0
+_VERIFY_INTERVAL = 1.0
 
 
 def _resolve_vm(args: argparse.Namespace, dev: Device, doc) -> tuple[vm_mod.VmConfig, dict | None]:
@@ -118,22 +121,35 @@ def _check_enrollment_identity(dev: Device, refreshed: "_common.Refreshed", warn
         warnings.append(warning)
 
 
-def _poll_host_attached(exe, dev_id: str, expected_client_ip: str) -> Device | None:
+def _poll_host_attached(
+    exe, dev_id: str, expected_client_ip: str, label: str, quiet: bool
+) -> tuple[Device | None, int]:
     """Re-read ``usbipd state`` until ``dev_id`` shows ``Attached`` from
     ``expected_client_ip``, or the poll budget runs out. The host's own view
     is authoritative -- a guest-side ``usbip attach`` can exit 0 without the
-    device actually landing."""
-    deadline = time.monotonic() + _VERIFY_TIMEOUT
+    device actually landing.
+
+    Returns ``(device, waited_seconds)``. In human mode (``quiet`` false)
+    every poll that has not yet seen ``Attached`` prints one progress line to
+    stderr, so a 30 s wait does not look like a hang (closure D4). Under
+    ``--json`` nothing extra is printed; the wait rides the envelope.
+    """
+    started = time.monotonic()
+    deadline = started + _VERIFY_TIMEOUT
     found: Device | None = None
     while True:
         raw = usbipd.state(exe)
         policy_text = usbipd.policy_list_text(exe)
         devices = [Device.from_raw(r, policy_text) for r in raw]
         found = next((d for d in devices if d.id == dev_id), None)
+        now = time.monotonic()
+        waited = int(round(now - started))
         if found is not None and found.state == STATE_ATTACHED and found.client_ip == expected_client_ip:
-            return found
-        if time.monotonic() >= deadline:
-            return found
+            return found, waited
+        if now >= deadline:
+            return found, waited
+        if not quiet:
+            print(f"waiting for {label} to reach Attached, {waited} s", file=sys.stderr)
         time.sleep(_VERIFY_INTERVAL)
 
 
@@ -213,17 +229,20 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         )
 
     # Verify from the host's own, authoritative view -- never usbip port.
-    verified = _poll_host_attached(exe, dev.id, vm.host)
+    label = config_mod.find_device_name(refreshed.config_doc, dev) or dev.busid
+    verified, waited = _poll_host_attached(exe, dev.id, vm.host, label, quiet=bool(getattr(args, "json", False)))
     if verified is None or verified.state != STATE_ATTACHED or verified.client_ip != vm.host:
+        last_state = verified.state if verified else "absent from usbipd state"
         raise errors.UsbipdMapperError(
-            f"{dev.busid} does not show Attached from {vm.host} on the host after "
-            f"{_VERIFY_TIMEOUT}s — the guest's `usbip attach` may have failed silently",
+            f"{dev.busid} does not show Attached from {vm.host} on the host after {waited} s "
+            f"(last observed state: {last_state}) — the guest's `usbip attach` may have failed silently",
             detail={
                 "id": dev.id,
                 "busid": dev.busid,
                 "vm": vm.name,
                 "state": verified.state if verified else None,
                 "client_ip": verified.client_ip if verified else None,
+                "waited_seconds": waited,
             },
         )
 
@@ -254,6 +273,7 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         "busid": dev.busid,
         "vm": vm.name,
         "client_ip": verified.client_ip,
+        "attach_wait_seconds": waited,
         "lease": {"mode": lease.mode, "expires_at": lease.expires_at},
     }
     return result.ok("attach", data, warnings)

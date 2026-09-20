@@ -416,3 +416,92 @@ def test_attach_host_never_confirms_attached_exits_1(isolated_config_dir, fake_u
     code, out, _ = run(["--json", "attach", "3-3", "--vm", "lab-vm-01"])
     assert code == 1
     assert "does not show Attached" in json.loads(out)["error"]["message"]
+
+
+# ── closure D4: the verify poll ────────────────────────────────────────────
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    """A fake monotonic clock that only advances through ``time.sleep``, so
+    the 30 s poll budget costs the suite nothing."""
+    import time
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__("now", clock["now"] + seconds))
+    return clock
+
+
+@pytest.fixture
+def ssh_lands_on_third_poll(monkeypatch, fake_usbipd):
+    """The guest's `usbip attach` exits 0 with nothing landed yet; the host
+    then shows Attached on the third `usbipd state` read after the SSH hop
+    -- the shape of a real attach that takes a few seconds to settle."""
+    polls = {"after_ssh": 0, "ssh_done": False}
+    real_state = usbipd.state
+
+    def counting_state(exe):
+        if polls["ssh_done"]:
+            polls["after_ssh"] += 1
+            if polls["after_ssh"] == 3:
+                for dev in fake_usbipd["devices"]:
+                    if dev.get("BusId") == "3-3":
+                        dev["ClientIPAddress"] = "192.0.2.11"
+        return real_state(exe)
+
+    def fake_run_in_guest(info, vm, argv, input_text=None, timeout=None):
+        polls["ssh_done"] = True
+        return 0, "", ""
+
+    monkeypatch.setattr(usbipd, "state", counting_state)
+    monkeypatch.setattr(ssh, "run_in_guest", fake_run_in_guest)
+    return polls
+
+
+def test_attach_poll_budget_is_thirty_seconds_at_one_second():
+    from usbipd_mapper.commands import attach as attach_cmd
+
+    assert attach_cmd._VERIFY_TIMEOUT == 30.0
+    assert attach_cmd._VERIFY_INTERVAL == 1.0
+
+
+def test_attach_reports_wait_seconds_and_prints_progress_in_human_mode(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_clock, ssh_lands_on_third_poll
+):
+    code, out, err = run(["attach", "3-3", "--vm", "lab-vm-01"])
+    assert code == 0, err
+    # Three polls saw the flip; the settled-state refresh after it reads once more.
+    assert ssh_lands_on_third_poll["after_ssh"] >= 3
+    assert "attached to lab-vm-01" in out
+    # One stderr line per poll that did not yet see Attached.
+    assert "waiting for 3-3 to reach Attached, 0 s" in err
+    assert "waiting for 3-3 to reach Attached, 1 s" in err
+    assert err.count("waiting for 3-3 to reach Attached") == 2
+
+
+def test_attach_json_carries_wait_seconds_and_prints_nothing_extra(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_clock, ssh_lands_on_third_poll
+):
+    code, out, err = run(["--json", "attach", "3-3", "--vm", "lab-vm-01"])
+    assert code == 0, err
+    envelope = json.loads(out)
+    assert envelope["data"]["attach_wait_seconds"] == 2
+    assert out.count("\n") == 1  # one JSON line, nothing else on stdout
+    assert "waiting for" not in err
+
+
+def test_attach_timeout_names_the_last_state_and_waited_seconds(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_clock, monkeypatch
+):
+    def fake_run_in_guest(info, vm, argv, input_text=None, timeout=None):
+        return 0, "", ""  # exits 0 but never lands
+
+    monkeypatch.setattr(ssh, "run_in_guest", fake_run_in_guest)
+    code, out, _ = run(["--json", "attach", "3-3", "--vm", "lab-vm-01"])
+    assert code == 1
+    error = json.loads(out)["error"]
+    assert "does not show Attached" in error["message"]
+    assert "last observed state: Allowed" in error["message"]
+    assert error["detail"]["waited_seconds"] == 30
+    assert error["detail"]["state"] == "Allowed"
