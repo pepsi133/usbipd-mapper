@@ -74,6 +74,7 @@ from typing import Any, Callable
 
 import pytest
 
+from usbipd_mapper import context
 from usbipd_mapper.host import elevate, ssh, usbipd
 
 # (module, attribute) for each of the project's own seams onto real
@@ -178,6 +179,19 @@ def _hardware_guard():
     mp.setattr(subprocess, "run", _guarded_subprocess_run)
     yield
     mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_config_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """closure D10: every test starts with ``USBIPD_MAPPER_CONFIG_DIR``
+    pointed at its own scratch directory. ``context.resolve_config_dir``
+    honours the variable below ``--config-dir``, so a test that mocks the
+    hardware seams but forgets the config store can no longer read or write
+    the user's real ``%APPDATA%\\usbipd-mapper`` (the ``cmd.exe`` exemption
+    in the module docstring above is exactly how it got there). A test that
+    needs the per-context default deletes the variable itself, the way
+    ``test_context.py`` already does."""
+    monkeypatch.setenv(context.CONFIG_DIR_ENV_VAR, str(tmp_path))
 
 
 @pytest.fixture(autouse=True)
