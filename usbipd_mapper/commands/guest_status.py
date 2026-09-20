@@ -1,12 +1,11 @@
 """Guest-context ``usbipd-mapper status`` (PHASE.md task 3).
 
-Not the host's ``status`` (leases/daemon state — out of scope this phase,
-PHASE.md "Explicitly NOT in this phase") — this reports what
-``attached.json`` (``guest.attached``), reconciled against the kernel's own
-sysfs view, currently has attached, plus each entry's live ``/dev`` node(s)
-resolved fresh from sysfs (``guest.sysfs``) so a node that changed number
-since attach (or vanished) shows correctly rather than replaying what attach
-saw at the time.
+Not the host's ``status`` (``commands/status.py``, which checks leases against
+live host state) — this reports what ``attached.json`` (``guest.attached``),
+reconciled against the kernel's own sysfs view, currently has attached, plus
+each entry's live ``/dev`` node(s) resolved fresh from sysfs
+(``guest.sysfs``) so a node that changed number since attach (or vanished)
+shows correctly rather than replaying what attach saw at the time.
 """
 
 from __future__ import annotations

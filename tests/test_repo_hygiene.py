@@ -173,6 +173,8 @@ def _classify_ipv4(candidate: str) -> str:
         ip = ipaddress.ip_address(candidate)
     except ValueError:
         return "not_ip"
+    if ip.is_loopback:  # 127.0.0.0/8 names no host, so it is as safe as a documentation address
+        return "rfc5737"
     return "rfc5737" if any(ip in net for net in _RFC5737_NETWORKS) else "other_ip"
 
 

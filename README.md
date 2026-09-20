@@ -36,7 +36,7 @@ guest and runs `usbip attach` there itself, verifying from the host's own
 ## Install and first run
 
 ```
-pip install usbipd-mapper      # or: pip install -e . from a checkout
+pip install -e .      # from a checkout; not published to PyPI yet
 usbipd-mapper doctor
 ```
 

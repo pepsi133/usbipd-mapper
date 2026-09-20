@@ -5,6 +5,7 @@ REVIEW.md
 PHASE.md
 WORKFLOW.md
 docs/IMPLEMENTATION-NOTES.md
+closure/
 
 # --- runtime config and state ----------------------------------------------
 config.toml
@@ -34,3 +35,7 @@ build/
 .idea/
 .vscode/
 .remember/
+
+# Local secrets. Never tracked.
+.env*
+!.env.example

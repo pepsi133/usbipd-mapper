@@ -3,10 +3,10 @@
 Phases 0-1 declared the read-only inspection commands (``list``, ``doctor``,
 ``match``, ``history``) plus ``name``, the only command in that range that
 writes anything (``config.toml``, and only when the user runs it). Phase 2
-added ``enroll``/``release``, both elevated. Phase 3 adds ``attach``/
-``detach`` — attach reaches a guest over SSH, detach is unelevated. ``sweep``,
-``status``, the guest client, and ``sync`` are still explicitly out of scope
-until their own phase lands (PHASE.md "Explicitly NOT in this phase").
+added ``enroll``/``release``, both elevated. Phase 3 added ``attach``/
+``detach`` — attach reaches a guest over SSH, detach is unelevated. Phase 4
+added the guest client and ``sync``; phase 5 added ``sweep`` and ``status``.
+The v1 command surface below is complete.
 """
 
 from __future__ import annotations
