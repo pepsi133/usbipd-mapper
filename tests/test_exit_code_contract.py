@@ -380,10 +380,17 @@ def test_usbipd_call_failed_reachable_via_list_on_an_unparsed_failure(cfg, monke
 
 
 def test_usbip_not_found_reachable_via_guest_list(cfg, monkeypatch):
-    """No mocking at all of ``find_usbip_binary`` -- this dev box genuinely
-    has neither ``/usr/sbin/usbip`` nor ``usbip`` on ``PATH``."""
+    """closure D8: ``find_usbip_binary`` is patched to raise, the way the
+    sibling test below patches it to succeed. This test used to rely on
+    the dev box having no ``usbip`` at all, and failed on a box that has
+    one (the hardware backstop then caught the real spawn)."""
     monkeypatch.setattr(context, "detect_context", lambda: context.Context.GUEST)
     (cfg / "config.toml").write_text('host_ip = "192.0.2.10"\n')
+
+    def missing():
+        raise errors.UsbipNotFoundError("usbip not found at /usr/sbin/usbip or on PATH", detail={})
+
+    monkeypatch.setattr(guest_usbip, "find_usbip_binary", missing)
     code, out, _err = run(["--json", "list"])
     _assert_exit(code, out, 1, "usbip_not_found")
 
