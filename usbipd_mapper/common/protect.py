@@ -30,6 +30,11 @@ BUILTIN: list[dict[str, Any]] = [
         "protected": True,
     },
     {
+        "vid_pid": "29ea:0102",
+        "reason": "the host's keyboard -- bind it away and there is no way left to type, or to answer the UAC prompt that would undo it",
+        "protected": True,
+    },
+    {
         "vid_pid": "051d:0002",
         "reason": "USB UPS -- the host loses UPS monitoring and shutdown signalling while bound",
         "protected": True,

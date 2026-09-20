@@ -35,3 +35,13 @@ def test_config_entry_missing_protected_key_defaults_true():
     merged = protect.merge([{"vid_pid": "aaaa:bbbb", "reason": "no protected key"}])
     is_protected, _ = protect.is_protected("aaaa:bbbb", merged)
     assert is_protected
+
+
+def test_kinesis_keyboard_is_builtin_protected():
+    """closure D1: the host's keyboard is as dangerous to bind away as its
+    mouse -- with neither there is no way to answer the UAC prompt that
+    would undo the bind."""
+    merged = protect.merge([])
+    is_protected, reason = protect.is_protected("29ea:0102", merged)
+    assert is_protected
+    assert "keyboard" in reason
