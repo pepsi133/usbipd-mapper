@@ -56,6 +56,7 @@ def fake_usbipd(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: state["devices"])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: state["policy"])
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "")
 
     def fake_detach(exe, busid):
         for dev in state["devices"]:

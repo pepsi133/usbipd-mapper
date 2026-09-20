@@ -46,6 +46,14 @@ def remove_args(guid: str) -> list[str]:
     return ["policy", "remove", "--guid", guid]
 
 
+def bind_force_args(busid: str) -> list[str]:
+    """``bind --busid <B> --force`` (closure D5, ``enroll --force``). A
+    forced bind takes the device from its Windows driver, which is what a
+    guest attach against a plain ``Shared`` device can fail on. Elevated,
+    and only ever run when the operator asked for it."""
+    return ["bind", "--busid", busid, "--force"]
+
+
 def find_guid(policy_text: str, busid: str | None, vid_pid: str) -> str | None:
     """The GUID of the rule matching ``busid`` or ``vid_pid`` in ``usbipd
     policy list`` output, or ``None`` if no rule matches. See

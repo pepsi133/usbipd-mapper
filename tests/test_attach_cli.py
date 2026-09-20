@@ -78,6 +78,7 @@ def fake_usbipd(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: state["devices"])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: state["policy"])
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: state.get("list", ""))
     # Every successful attach records a lease with a boot id (attach.py ->
     # host/bootid.py), which is a real `powershell.exe` launch against
     # whatever host this suite runs on -- unmocked, tests/conftest.py's
@@ -114,6 +115,12 @@ def fake_elevate(monkeypatch, fake_usbipd):
                 for dev in fake_usbipd["devices"]:
                     if dev.get("BusId") == busid:
                         dev["PersistedGuid"] = None
+            elif args[0] == "bind" and "--force" in args:
+                busid = args[args.index("--busid") + 1]
+                for dev in fake_usbipd["devices"]:
+                    if dev.get("BusId") == busid:
+                        dev["PersistedGuid"] = dev.get("PersistedGuid") or GUID
+                fake_usbipd["list"] = fake_usbipd.get("list", "") + f"{busid}    0000:0000  device   Shared (forced)\n"
         return {c.name: 0 for c in commands}
 
     monkeypatch.setattr(elevate, "run_elevated", fake_run_elevated)
@@ -505,3 +512,60 @@ def test_attach_timeout_names_the_last_state_and_waited_seconds(
     assert "last observed state: Allowed" in error["message"]
     assert error["detail"]["waited_seconds"] == 30
     assert error["detail"]["state"] == "Allowed"
+
+
+# ── closure D5: a failed attach against plain Shared suggests --force ──────
+
+FORCE_HINT = "the device is Shared but not forced. A Windows driver still owns it. Re-enroll with --force."
+
+
+def _shared_not_forced(fake_usbipd):
+    fake_usbipd["devices"][0]["PersistedGuid"] = GUID
+    fake_usbipd["policy"] = POLICY_TEXT + f"{GUID}  Allow  AutoBind  3-3  -\n"
+    fake_usbipd["list"] = "3-3    10c4:ea60  CP2102 USB to UART Bridge Controller   Shared\n"
+
+
+def _record_enrollment(isolated_config_dir):
+    from usbipd_mapper.common import store as store_mod
+
+    path = isolated_config_dir / store_mod.STATE_FILENAME
+    state = store_mod.load(path)
+    state.records["10c4:ea60/0001"] = store_mod.HistoryRecord(
+        id="10c4:ea60/0001", first_seen="2026-08-30T10:00:00Z", last_seen="2026-08-30T10:00:00Z", policy_guid=GUID
+    )
+    store_mod.save(path, state)
+
+
+def test_attach_guest_failure_against_plain_shared_suggests_force(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_ssh
+):
+    _shared_not_forced(fake_usbipd)
+    _record_enrollment(isolated_config_dir)
+    _, outcome = fake_ssh
+    outcome.update(rc=1, err="usbip: error: Attach Request for 3-3 failed - Device busy (exported)")
+    code, out, _ = run(["--json", "attach", "3-3", "--vm", "lab-vm-01"])
+    assert code == 1
+    assert FORCE_HINT in json.loads(out)["error"]["message"]
+
+
+def test_attach_timeout_against_plain_shared_suggests_force(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_clock, monkeypatch
+):
+    _shared_not_forced(fake_usbipd)
+    _record_enrollment(isolated_config_dir)
+    monkeypatch.setattr(ssh, "run_in_guest", lambda info, vm, argv, input_text=None, timeout=None: (0, "", ""))
+    code, out, _ = run(["--json", "attach", "3-3", "--vm", "lab-vm-01"])
+    assert code == 1
+    assert FORCE_HINT in json.loads(out)["error"]["message"]
+
+
+def test_attach_timeout_against_forced_shared_gives_no_force_hint(
+    isolated_config_dir, fake_usbipd, fake_elevate, fake_reachable, fake_clock, monkeypatch
+):
+    _shared_not_forced(fake_usbipd)
+    fake_usbipd["list"] = "3-3    10c4:ea60  CP2102 USB to UART Bridge Controller   Shared (forced)\n"
+    _record_enrollment(isolated_config_dir)
+    monkeypatch.setattr(ssh, "run_in_guest", lambda info, vm, argv, input_text=None, timeout=None: (0, "", ""))
+    code, out, _ = run(["--json", "attach", "3-3", "--vm", "lab-vm-01"])
+    assert code == 1
+    assert FORCE_HINT not in json.loads(out)["error"]["message"]

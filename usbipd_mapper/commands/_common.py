@@ -49,7 +49,8 @@ def live_devices(info: context.RuntimeInfo) -> tuple[list[Device], str]:
     exe = usbipd.find_usbipd_exe()
     raw_devices = usbipd.state(exe)
     policy_text = usbipd.policy_list_text(exe)
-    devices = [Device.from_raw(raw, policy_text) for raw in raw_devices]
+    list_text = usbipd.list_text(exe)
+    devices = [Device.from_raw(raw, policy_text, list_text) for raw in raw_devices]
     return devices, policy_text
 
 
@@ -154,7 +155,8 @@ def refresh(info: context.RuntimeInfo) -> Refreshed:
     exe = usbipd.find_usbipd_exe()
     raw_devices = usbipd.state(exe)
     policy_text = usbipd.policy_list_text(exe)
-    devices = [Device.from_raw(raw, policy_text) for raw in raw_devices]
+    list_text = usbipd.list_text(exe)
+    devices = [Device.from_raw(raw, policy_text, list_text) for raw in raw_devices]
 
     store_path = info.config_dir / store_mod.STATE_FILENAME
     state = store_mod.load(store_path)

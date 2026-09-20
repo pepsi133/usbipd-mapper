@@ -28,6 +28,8 @@ def _row(dev: Device, snapshot: _common.Snapshot) -> dict[str, Any]:
         "is_serial": dev.is_serial,
         "description": dev.description,
         "state": dev.state,
+        # closure D5: bound with --force, so no Windows driver holds it.
+        "forced": dev.forced,
         "connected": dev.connected,
         # Derived from `dev.state`, not re-parsed: `usbipd state` reports
         # `Allowed` byte-identical to `NotShared` (docs/MEASURED.md), so
@@ -55,7 +57,7 @@ def render_table(rows: list[dict[str, Any]]) -> str:
                 row.get("name") or "-",
                 row["busid"] or "-",
                 f"{row['vid']}:{row['pid']}" if row["vid"] else "-",
-                row["state"],
+                f"{row['state']} (forced)" if row.get("forced") else row["state"],
                 "covered" if row["policy_covers"] else "-",
                 row["serial"] or "-",
                 row["description"] or "-",

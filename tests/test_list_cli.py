@@ -47,6 +47,7 @@ def fake_host(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: [CP2102_RAW, FTDI_RAW])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: POLICY_TEXT)
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "")
 
 
 def test_list_json_shows_every_device_with_id_and_policy_coverage(fake_host):
@@ -103,6 +104,7 @@ def test_list_reports_serial_collisions_as_warnings(monkeypatch):
     collide_b = {**CP2102_RAW, "BusId": "3-5"}
     monkeypatch.setattr(usbipd, "state", lambda exe: [collide_a, collide_b])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: "GUID  EFFECT  OPERATION  BUSID  HARDWARE-ID\n")
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "")
 
     code, out, _ = run(["--json", "list"])
     envelope = json.loads(out)
@@ -122,3 +124,21 @@ def test_list_json_fails_when_usbipd_exe_is_missing(monkeypatch):
     envelope = json.loads(out)
     assert envelope["ok"] is False
     assert envelope["error"]["code"] == "usbipd_not_found"
+
+
+# ── closure D5: list shows a forced bind ───────────────────────────────────
+
+
+def test_list_shows_forced_in_json_and_in_the_state_column(monkeypatch):
+    monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
+    monkeypatch.setattr(usbipd, "state", lambda exe: [CP2102_RAW, FTDI_RAW])
+    monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: POLICY_TEXT)
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "6-4    0403:6001  USB Serial Converter   Shared (forced)\n")
+    code, out, _ = run(["--json", "list"])
+    assert code == 0
+    devices = {d["id"]: d for d in json.loads(out)["data"]["devices"]}
+    assert devices["0403:6001/FTDITESTSERIAL1"]["forced"] is True
+    assert devices["10c4:ea60/0001"]["forced"] is False
+    code, out, _ = run(["list"])
+    assert code == 0
+    assert "Shared (forced)" in out

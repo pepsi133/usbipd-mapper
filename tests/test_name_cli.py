@@ -45,6 +45,7 @@ def fake_host(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: [CP2102_SERIAL_RAW, FTDI_PORT_PATH_RAW])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: "GUID  EFFECT  OPERATION  BUSID\n")
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "")
 
 
 # ── PHASE.md acceptance 4: refuses a device it cannot durably match ─────────

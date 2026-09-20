@@ -67,6 +67,7 @@ def fake_usbipd(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: [])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: POLICY_TEXT)
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "")
 
 
 @pytest.fixture

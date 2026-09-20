@@ -222,6 +222,8 @@ def classify(
                     "id": rec.id,
                     "description": enrolled_desc,
                     "lease": _lease_for(leases, rec.id),
+                    # closure D5: `bind --force` behind this enrollment.
+                    "forced": occupant.forced,
                 }
             )
         else:
@@ -295,6 +297,7 @@ def classify(
                         "id": rec_id,
                         "description": description,
                         "lease": _lease_for(leases, rec_id),
+                        "forced": live_dev.forced,
                     }
                 )
             else:
@@ -446,7 +449,8 @@ def render(data: dict[str, Any]) -> str:
             category = entry["category"]
             if category == CONSISTENT:
                 where = entry.get("busid") or entry["id"]
-                lines.append(f"[OK  ] {where}  consistent: {_describe(entry['id'], entry.get('description'))}")
+                forced = ", forced bind" if entry.get("forced") else ""
+                lines.append(f"[OK  ] {where}  consistent: {_describe(entry['id'], entry.get('description'))}{forced}")
             elif category == PRESENT_UNENROLLED:
                 lines.append(f"[--  ] {entry['busid']}  present, unenrolled: {_describe(entry['id'], entry.get('description'))}")
             else:

@@ -62,6 +62,7 @@ def fake_usbipd(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: state["devices"])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: state["policy"])
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: state.get("list", ""))
 
     def fake_detach(exe, busid):
         for dev in state["devices"]:
@@ -97,6 +98,12 @@ def fake_elevate(monkeypatch, fake_usbipd):
                 for dev in fake_usbipd["devices"]:
                     if dev.get("BusId") == busid:
                         dev["PersistedGuid"] = None
+            elif args[0] == "bind" and "--force" in args:
+                busid = args[args.index("--busid") + 1]
+                for dev in fake_usbipd["devices"]:
+                    if dev.get("BusId") == busid:
+                        dev["PersistedGuid"] = dev.get("PersistedGuid") or GUID
+                fake_usbipd["list"] = fake_usbipd.get("list", "") + f"{busid}    0000:0000  device   Shared (forced)\n"
         return {c.name: 0 for c in commands}
 
     monkeypatch.setattr(elevate, "run_elevated", fake_run_elevated)
@@ -342,3 +349,53 @@ def test_release_drops_the_lease(fake_usbipd, fake_elevate, isolated_config_dir)
     code, _, _ = run(["--json", "release", "3-3"])
     assert code == 0
     assert [lease.id for lease in leases_mod.load(state_path)] == [other.id]
+
+
+# ── closure D5: enroll --force ─────────────────────────────────────────────
+
+
+def test_enroll_force_runs_policy_add_and_forced_bind_behind_one_uac(fake_usbipd, fake_elevate):
+    code, out, _ = run(["--json", "enroll", "3-3", "--force"])
+    assert code == 0, out
+    envelope = json.loads(out)
+    assert envelope["data"]["state"] == "Shared"
+    assert envelope["data"]["forced"] is True
+    assert len(fake_elevate) == 1  # one UAC prompt
+    assert [c.args for c in fake_elevate[0]] == [
+        ["policy", "add", "--effect", "Allow", "--operation", "AutoBind", "--busid", "3-3"],
+        ["bind", "--busid", "3-3", "--force"],
+    ]
+
+
+def test_enroll_without_force_runs_no_bind(fake_usbipd, fake_elevate):
+    code, out, _ = run(["--json", "enroll", "3-3"])
+    assert code == 0
+    assert json.loads(out)["data"]["forced"] is False
+    assert [c.args[0] for c in fake_elevate[0]] == ["policy"]
+
+
+def test_enroll_force_on_an_already_allowed_device_runs_the_bind_alone(fake_usbipd, fake_elevate):
+    """The attach hint says "re-enroll with --force" about a device that is
+    already Shared, so the already-enrolled branch must honour the flag."""
+    fake_usbipd["policy"] = POLICY_TEXT + f"{GUID}  Allow  AutoBind  3-3  -\n"
+    code, out, _ = run(["--json", "enroll", "3-3", "--force"])
+    assert code == 0, out
+    envelope = json.loads(out)
+    assert envelope["data"]["forced"] is True
+    assert len(fake_elevate) == 1
+    assert [c.args for c in fake_elevate[0]] == [["bind", "--busid", "3-3", "--force"]]
+
+
+def test_enroll_force_that_does_not_land_is_an_error(fake_usbipd, monkeypatch):
+    def fake_run_elevated(info, exe, commands):
+        for command in commands:
+            if command.args[:2] == ["policy", "add"]:
+                fake_usbipd["policy"] += f"{GUID}  Allow  AutoBind  3-3  -\n"
+        return {c.name: (3 if c.name.startswith("bind_") else 0) for c in commands}
+
+    monkeypatch.setattr(elevate, "run_elevated", fake_run_elevated)
+    code, out, _ = run(["--json", "enroll", "3-3", "--force"])
+    assert code == 1
+    error = json.loads(out)["error"]
+    assert "forced bind returned 3" in error["message"]
+    assert error["detail"]["rc"] == 3

@@ -74,7 +74,7 @@ NRF_RAW = {
 
 
 def _device(raw: dict, policy_text: str = POLICY_TEXT) -> Device:
-    return Device.from_raw(raw, policy_text)
+    return Device.from_raw(raw, policy_text, "")
 
 
 def _records(**guids: str) -> dict[str, store_mod.HistoryRecord]:
@@ -94,7 +94,7 @@ def _records(**guids: str) -> dict[str, store_mod.HistoryRecord]:
 
 
 def _devices(raws: list[dict], policy_text: str = POLICY_TEXT) -> list[Device]:
-    return [Device.from_raw(raw, policy_text) for raw in raws]
+    return [Device.from_raw(raw, policy_text, "") for raw in raws]
 
 
 # ── host/enrollment.check ────────────────────────────────────────────────

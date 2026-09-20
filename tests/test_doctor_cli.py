@@ -27,10 +27,11 @@ def cfg(tmp_path, monkeypatch):
     return path
 
 
-def _mock_host(monkeypatch, devices_raw, policy_text):
+def _mock_host(monkeypatch, devices_raw, policy_text, list_text=""):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: devices_raw)
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: policy_text)
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: list_text)
 
 
 CONSISTENT_GUID = "11111111-1111-1111-1111-111111111111"
@@ -203,7 +204,7 @@ def test_task1_live_device_with_record_but_no_policy_is_not_consistent():
     }
     # The policy text carries no rule for this GUID at all -- it was removed.
     policy_text = "GUID  EFFECT  OPERATION  BUSID  VID:PID\n"
-    devices = [device_mod.Device.from_raw(dev_raw, policy_text)]
+    devices = [device_mod.Device.from_raw(dev_raw, policy_text, "")]
     records = {
         "10c4:ea60/0001": store_mod.HistoryRecord(
             id="10c4:ea60/0001",
@@ -236,7 +237,7 @@ def test_task1_connected_notshared_device_is_never_described_as_absent():
         "PersistedGuid": None,
     }
     policy_text = "GUID  EFFECT  OPERATION  BUSID  VID:PID\n"
-    devices = [device_mod.Device.from_raw(dev_raw, policy_text)]
+    devices = [device_mod.Device.from_raw(dev_raw, policy_text, "")]
     assert devices[0].connected is True
     assert devices[0].state == device_mod.STATE_NOT_SHARED
     records = {
@@ -311,7 +312,7 @@ def test_task2_live_shared_device_with_no_policy_and_no_record_is_reported():
         "PersistedGuid": "88888888-8888-8888-8888-888888888888",
     }
     policy_text = "GUID  EFFECT  OPERATION  BUSID  VID:PID\n"
-    devices = [device_mod.Device.from_raw(dev_raw, policy_text)]
+    devices = [device_mod.Device.from_raw(dev_raw, policy_text, "")]
 
     entries = doctor.classify(devices, {}, policy_text, [])
 
@@ -320,3 +321,24 @@ def test_task2_live_shared_device_with_no_policy_and_no_record_is_reported():
     assert entry["category"] == doctor.FOREIGN
     assert entry["busid"] == "5-2"
     assert entry["message"]
+
+
+# ── closure D5: doctor shows a forced bind ───────────────────────────────
+
+
+def test_consistent_entry_carries_forced_and_the_report_says_so(cfg, monkeypatch):
+    policy_text = f"GUID  EFFECT  OPERATION  BUSID  VID:PID\n{CONSISTENT_GUID}  Allow  AutoBind  3-3  -\n"
+    list_text = "3-3    10c4:ea60  CP2102 USB to UART Bridge Controller   Shared (forced)\n"
+    _mock_host(monkeypatch, [CP2102_CONSISTENT], policy_text, list_text)
+    state = store_mod.StateDoc()
+    state.records["10c4:ea60/0001"] = store_mod.HistoryRecord(
+        id="10c4:ea60/0001", first_seen="t0", last_seen="t0", policy_guid=CONSISTENT_GUID
+    )
+    store_mod.save(cfg / store_mod.STATE_FILENAME, state)
+    code, out, _ = run(["--json", "doctor"])
+    assert code == 0, out
+    (entry,) = [e for e in json.loads(out)["data"]["inventory"]["entries"] if e["category"] == doctor.CONSISTENT]
+    assert entry["forced"] is True
+    code, out, _ = run(["doctor"])
+    assert code == 0
+    assert "forced" in out

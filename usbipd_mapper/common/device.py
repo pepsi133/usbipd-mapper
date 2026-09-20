@@ -14,6 +14,13 @@ from dataclasses import dataclass
 from . import identity
 
 _INSTANCE_ID_RE = re.compile(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})\\(.*)$")
+# closure D5: `usbipd state` carries no forced field. The only place
+# usbipd-win says whether a bind took the device from its Windows driver is
+# the STATE column of `usbipd list`, which reads `Shared (forced)`. Matched
+# by shape against the raw text, the same stance as `policy_allows` below.
+_FORCED_ROW_RE = re.compile(
+    r"^\s*(\d+-\d+(?:\.\d+)*)\s+[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}\s+.*\bShared \(forced\)\s*$"
+)
 
 STATE_ATTACHED = "Attached"
 STATE_SHARED = "Shared"
@@ -65,6 +72,19 @@ def policy_allows(policy_text: str, busid: str | None, vid_pid: str) -> bool:
     return False
 
 
+def forced_busids(list_text: str) -> set[str]:
+    """Every busid whose ``usbipd list`` row reads ``Shared (forced)``
+    (closure D5). ``usbipd state`` reports a forced bind and a plain one
+    identically, so this text is the only source for the distinction --
+    see ``host.usbipd.list_text``."""
+    forced: set[str] = set()
+    for line in list_text.splitlines():
+        match = _FORCED_ROW_RE.match(line)
+        if match:
+            forced.add(match.group(1))
+    return forced
+
+
 @dataclass(frozen=True)
 class Device:
     id: str  # canonical id: identity.canonical_id(...)
@@ -78,6 +98,9 @@ class Device:
     persisted_guid: str | None
     state: str
     is_serial: bool = False  # True iff `serial` is a real serial, not a port path
+    # closure D5: bound with `usbipd bind --force`, so no Windows driver
+    # holds the device. Read from `usbipd list`, never from `usbipd state`.
+    forced: bool = False
 
     @property
     def connected(self) -> bool:
@@ -90,7 +113,11 @@ class Device:
         return f"{self.vid}:{self.pid}"
 
     @classmethod
-    def from_raw(cls, raw: dict, policy_text: str) -> "Device":
+    def from_raw(cls, raw: dict, policy_text: str, list_text: str) -> "Device":
+        """``raw`` is one ``usbipd state`` entry; ``policy_text`` is the
+        output of ``usbipd policy list`` (tells Allowed from NotShared);
+        ``list_text`` is the output of ``usbipd list`` (tells a forced bind
+        from a plain one, closure D5). Every caller passes all three."""
         instance_id = raw.get("InstanceId", "")
         vid, pid, serial = parse_instance_id(instance_id)
         busid = raw.get("BusId")
@@ -118,4 +145,5 @@ class Device:
             persisted_guid=persisted_guid,
             state=state,
             is_serial=identity.is_serial(serial),
+            forced=bool(busid) and busid in forced_busids(list_text),
         )

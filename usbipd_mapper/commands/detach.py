@@ -44,7 +44,8 @@ def _poll_until_shared(exe, dev_id: str) -> Device | None:
     while True:
         raw = usbipd.state(exe)
         policy_text = usbipd.policy_list_text(exe)
-        devices = [Device.from_raw(r, policy_text) for r in raw]
+        list_text = usbipd.list_text(exe)
+        devices = [Device.from_raw(r, policy_text, list_text) for r in raw]
         found = next((d for d in devices if d.id == dev_id), None)
         if found is not None and found.state == STATE_SHARED:
             return found

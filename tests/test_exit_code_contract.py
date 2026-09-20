@@ -137,6 +137,7 @@ def _fake_usbipd(monkeypatch, devices_raw=(), policy_text="GUID  EFFECT  OPERATI
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: list(devices_raw))
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: policy_text)
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "")
 
 
 def _assert_exit(code, out, exit_code, error_code):

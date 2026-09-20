@@ -49,6 +49,7 @@ def fake_host(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: [CP2102_SERIAL_RAW, FTDI_PORT_PATH_RAW, MOUSE_RAW])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: "GUID  EFFECT  OPERATION  BUSID\n")
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "")
 
 
 def test_match_bulk_json_reports_a_row_per_connected_device(fake_host):

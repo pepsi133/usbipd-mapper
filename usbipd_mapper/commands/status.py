@@ -113,6 +113,10 @@ def _lease_row(
         "boot_matches": boot_matches,
         "expired": expired,
         "attached": attached,
+        # closure D5: the bind behind this lease took the device from its
+        # Windows driver (`usbipd bind --force`). False for a plain share
+        # and for a device that is not live.
+        "forced": bool(dev is not None and dev.forced),
         "anomaly": _anomaly(expired, attached, boot_matches),
     }
 
@@ -152,7 +156,7 @@ def render(data: dict[str, Any]) -> str:
             row["vm"],
             row["mode"],
             row["expires_human"],
-            row["anomaly"] or "ok",
+            (row["anomaly"] or "ok") + (", forced bind" if row.get("forced") else ""),
         ]
         for row in rows
     ]

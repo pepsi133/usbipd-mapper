@@ -11,6 +11,13 @@ No ``--vm``/``--ttl``/``--until-reboot`` here — the rule engine and leases
 are out of scope for this phase (PHASE.md "Explicitly NOT in this phase").
 This command only ever creates or adopts the AutoBind policy and records
 which device it was created for.
+
+``--force`` (closure D5) adds one thing: an elevated ``usbipd bind --busid
+<B> --force`` right after the policy add, in the same batch and so behind
+the same UAC prompt. A forced bind takes the device from its Windows
+driver; without it a device whose driver refuses to let go stays
+``Shared`` but never reaches the guest. Off by default, because it is the
+more invasive operation and most devices do not need it.
 """
 
 from __future__ import annotations
@@ -33,7 +40,26 @@ from . import _common
 _ENROLLED_STATES = (STATE_ALLOWED, STATE_SHARED, STATE_ATTACHED)
 
 
+def _verify_forced(exe, info: context.RuntimeInfo, dev_id: str, busid: str, rcs: dict[str, int]):
+    """Re-read the host after a forced bind and refuse to report success
+    unless ``usbipd list`` shows ``Shared (forced)`` -- the elevated
+    batch's exit code only says UAC was accepted (host/elevate.py)."""
+    refreshed = _common.refresh(info)
+    dev = next((d for d in refreshed.devices if d.id == dev_id), None)
+    if dev is None or not dev.forced:
+        rc = rcs.get(f"bind_{busid}")
+        detail: dict[str, Any] = {"busid": busid, "state": dev.state if dev else None, "forced": False}
+        message = f"forced bind reported success but {busid} does not show Shared (forced)"
+        if rc:
+            detail["rc"] = rc
+            access = " (access denied)" if rc == 3 else ""
+            message = f"forced bind returned {rc}{access} — {busid} does not show Shared (forced)"
+        raise errors.UsbipdCallError(message, detail=detail)
+    return refreshed, dev
+
+
 def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any]:
+    force = bool(getattr(args, "force", False))
     refreshed = _common.refresh(info)
     dev = selector.resolve(args.selector, refreshed.devices, refreshed.config_doc)
 
@@ -73,6 +99,20 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
             # Bound by hand with `usbipd bind`, not `policy add` — worth
             # surfacing since it means no AutoBind rule backs this share.
             warnings.append(f"{dev.busid or dev.id} is shared without a policy rule")
+        if force and not dev.forced:
+            # closure D5: the attach hint sends people here about a device
+            # that is already Shared, so the flag has to work on the
+            # already-enrolled branch too -- the bind alone, one UAC.
+            if not dev.busid:
+                raise errors.SelectorNotFoundError(
+                    f"{args.selector} is not currently connected — a forced bind needs a live BusId",
+                    detail={"id": dev.id},
+                )
+            warnings.pop()  # the "no-op" line above no longer applies
+            rcs = elevate.run_elevated(
+                info, exe, [elevate.ElevatedCommand(f"bind_{dev.busid}", policy.bind_force_args(dev.busid))]
+            )
+            refreshed, dev = _verify_forced(exe, info, dev.id, dev.busid, rcs)
     else:
         if not dev.busid:
             raise errors.SelectorNotFoundError(
@@ -85,9 +125,12 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         # Always --busid, never --hardware-id (policy.add_args already
         # enforces this) -- a hardware-id rule would allow every device of
         # that model, including one plugged in later.
-        rcs = elevate.run_elevated(
-            info, exe, [elevate.ElevatedCommand(f"policy_add_{busid}", policy.add_args(busid))]
-        )
+        commands = [elevate.ElevatedCommand(f"policy_add_{busid}", policy.add_args(busid))]
+        if force:
+            # closure D5: the forced bind rides the same batch, so `enroll
+            # --force` is still exactly one UAC prompt.
+            commands.append(elevate.ElevatedCommand(f"bind_{busid}", policy.bind_force_args(busid)))
+        rcs = elevate.run_elevated(info, exe, commands)
 
         # Unelevated re-verify — `Start-Process`'s exit code only says UAC
         # was accepted, not that `policy add` actually landed (the `_rc=`
@@ -123,12 +166,18 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         if displaced:
             warnings.append(displaced)
         store_mod.save(info.config_dir / store_mod.STATE_FILENAME, refreshed.state)
+        if force:
+            # The policy add landed and its GUID is recorded above; now
+            # hold the forced bind to the same standard.
+            verified, dev = _verify_forced(exe, info, dev.id, busid, rcs)
+            refreshed.state.records.update(verified.records)
 
     rec = refreshed.records.get(dev.id)
     data = {
         "id": dev.id,
         "busid": dev.busid,
         "state": dev.state,
+        "forced": dev.forced,
         "policy_guid": rec.policy_guid if rec else None,
     }
     return result.ok("enroll", data, warnings)
@@ -136,6 +185,8 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
 
 def render(data: dict[str, Any]) -> str:
     line = f"{data['busid'] or data['id']}  {data['state']}"
+    if data.get("forced"):
+        line += " (forced)"
     if data["policy_guid"]:
         line += f"  policy {data['policy_guid']}"
     return line

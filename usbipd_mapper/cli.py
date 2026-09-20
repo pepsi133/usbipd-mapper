@@ -82,6 +82,15 @@ def build_parser() -> CLIParser:
         "enroll", help="create (or adopt) an AutoBind policy for a device — elevated"
     )
     enroll_parser.add_argument("selector", help="a device name, busid, vid:pid, or vid:pid/serial")
+    enroll_parser.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "also run `usbipd bind --force` behind the same UAC prompt. A forced bind takes the device "
+            "from its Windows driver; use it when a guest attach fails against a device that is Shared "
+            "but not forced. Off by default."
+        ),
+    )
 
     release_parser = subparsers.add_parser(
         "release", help="remove a device's AutoBind policy and unbind it — elevated"

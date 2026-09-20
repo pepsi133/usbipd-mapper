@@ -30,7 +30,7 @@ from ..common import config as config_mod
 from ..common import leases as leases_mod
 from ..common import protect, result, selector
 from ..common import store as store_mod
-from ..common.device import STATE_ATTACHED, STATE_NOT_SHARED, Device
+from ..common.device import STATE_ATTACHED, STATE_NOT_SHARED, STATE_SHARED, Device
 from ..host import bootid, enrollment, ssh, usbipd
 from ..host import vm as vm_mod
 from . import _common
@@ -140,7 +140,8 @@ def _poll_host_attached(
     while True:
         raw = usbipd.state(exe)
         policy_text = usbipd.policy_list_text(exe)
-        devices = [Device.from_raw(r, policy_text) for r in raw]
+        list_text = usbipd.list_text(exe)
+        devices = [Device.from_raw(r, policy_text, list_text) for r in raw]
         found = next((d for d in devices if d.id == dev_id), None)
         now = time.monotonic()
         waited = int(round(now - started))
@@ -151,6 +152,18 @@ def _poll_host_attached(
         if not quiet:
             print(f"waiting for {label} to reach Attached, {waited} s", file=sys.stderr)
         time.sleep(_VERIFY_INTERVAL)
+
+
+# closure D5: the one failure shape a wider poll cannot fix. A device that is
+# Shared but not forced is still owned by a Windows driver, and the guest's
+# `usbip attach` either fails outright or never lands on the host.
+FORCE_HINT = "the device is Shared but not forced. A Windows driver still owns it. Re-enroll with --force."
+
+
+def _force_hint(dev: Device | None) -> str:
+    if dev is not None and dev.state == STATE_SHARED and not dev.forced:
+        return f" -- {FORCE_HINT}"
+    return ""
 
 
 def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any]:
@@ -204,7 +217,7 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         # Ensure Allowed. Reuse enroll's own handler rather than duplicating
         # the UAC/policy-add path -- there is exactly one enrollment code
         # path in the whole tool.
-        enroll_cmd.handle(argparse.Namespace(selector=args.selector), info)
+        enroll_cmd.handle(argparse.Namespace(selector=args.selector, force=False), info)
         refreshed = _common.refresh(info)
         dev = next(d for d in refreshed.devices if d.id == dev.id)
     # Allowed | Shared | Attached: already past NotShared, no prompt needed.
@@ -224,8 +237,8 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         raise ssh.ssh_failure_error(info.context, vm, err)
     if rc != 0:
         raise errors.UsbipdMapperError(
-            f"attach in {vm.name} failed: {err.strip() or out.strip()}",
-            detail={"vm": vm.name, "rc": rc, "stdout": out, "stderr": err},
+            f"attach in {vm.name} failed: {err.strip() or out.strip()}{_force_hint(dev)}",
+            detail={"vm": vm.name, "rc": rc, "stdout": out, "stderr": err, "forced": dev.forced},
         )
 
     # Verify from the host's own, authoritative view -- never usbip port.
@@ -235,13 +248,15 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         last_state = verified.state if verified else "absent from usbipd state"
         raise errors.UsbipdMapperError(
             f"{dev.busid} does not show Attached from {vm.host} on the host after {waited} s "
-            f"(last observed state: {last_state}) — the guest's `usbip attach` may have failed silently",
+            f"(last observed state: {last_state}) — the guest's `usbip attach` may have failed silently"
+            f"{_force_hint(verified if verified is not None else dev)}",
             detail={
                 "id": dev.id,
                 "busid": dev.busid,
                 "vm": vm.name,
                 "state": verified.state if verified else None,
                 "client_ip": verified.client_ip if verified else None,
+                "forced": verified.forced if verified else dev.forced,
                 "waited_seconds": waited,
             },
         )

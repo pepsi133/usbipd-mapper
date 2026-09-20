@@ -74,6 +74,7 @@ def fake_state(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: state["devices"])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: state["policy"])
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: state.get("list", ""))
     monkeypatch.setattr(bootid, "current_boot_id", lambda refresh=False: BOOT_ID)
     return state
 
@@ -264,3 +265,22 @@ def test_status_degrades_gracefully_on_a_rejected_config(cfg, fake_state):
     # No config name to fall back to, but the live device's own description
     # still resolves -- only the id fallback is unavailable here.
     assert envelope["data"]["leases"][0]["name"] == "CP2102 USB to UART Bridge Controller"
+
+
+# ── closure D5: status shows a forced bind ───────────────────────────────
+
+
+def test_row_carries_forced_and_the_table_says_so(cfg, fake_state):
+    fake_state["list"] = "3-3    10c4:ea60  CP2102 USB to UART Bridge Controller   Shared (forced)\n"
+    _write_lease(cfg)
+    (row,) = status_cmd.handle(None, _info(cfg))["data"]["leases"]
+    assert row["forced"] is True
+    code, out, _ = run(["status"])
+    assert code == 0
+    assert "forced" in out
+
+
+def test_row_forced_is_false_for_a_plain_shared_device(cfg, fake_state):
+    _write_lease(cfg)
+    (row,) = status_cmd.handle(None, _info(cfg))["data"]["leases"]
+    assert row["forced"] is False

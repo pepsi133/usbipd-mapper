@@ -70,6 +70,7 @@ def fake_state(monkeypatch):
     monkeypatch.setattr(usbipd, "find_usbipd_exe", lambda configured_path=None: Path("/fake/usbipd.exe"))
     monkeypatch.setattr(usbipd, "state", lambda exe: state["devices"])
     monkeypatch.setattr(usbipd, "policy_list_text", lambda exe: state["policy"])
+    monkeypatch.setattr(usbipd, "list_text", lambda exe: "")
     monkeypatch.setattr(usbipd, "detach", lambda exe, busid: state["detached"].append(busid))
     monkeypatch.setattr(bootid, "current_boot_id", lambda refresh=False: BOOT_ID)
     return state

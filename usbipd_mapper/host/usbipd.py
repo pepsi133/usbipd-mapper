@@ -107,8 +107,14 @@ def state(exe: Path) -> list[dict[str, Any]]:
 
 
 def list_text(exe: Path) -> str:
-    """Raw text of ``usbipd list`` — kept for ``doctor``/debugging only.
-    Device state is derived from :func:`state`, not this."""
+    """Raw text of ``usbipd list``.
+
+    The four-state value is derived from :func:`state`, not this. What this
+    text alone carries is the forced flag (closure D5): a device bound with
+    ``bind --force`` reads ``Shared (forced)`` in the STATE column, and
+    ``usbipd state`` has no field for it. ``common.device.forced_busids``
+    parses it. Needs no elevation (docs/MEASURED.md "Privilege boundary").
+    """
     return _run(exe, ["list"])
 
 
