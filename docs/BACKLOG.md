@@ -42,6 +42,19 @@ hand.
 What unblocks it: a `history --prune` (or a `sweep --history`) that removes
 records `doctor` classifies as orphaned, with a `--dry-run`.
 
+## D15: a host-driven attach leaves no record on the guest
+
+What: a host `attach` runs a raw `usbip attach` on the guest over SSH, by
+design. The guest's `attached.json` never learns the device name or the
+host busid, so guest `status` reports the import as adopted with an
+unknown busid. After a successful host attach, record name, busid and port
+in the guest's `attached.json`, through the guest client when it is
+installed.
+Why it waits: the host side must work with no guest client present, and
+the record write is a second SSH round trip per attach.
+What unblocks it: a decision on whether the guest client becomes required,
+and a test of the reconcile path when the record write fails.
+
 ## Serial-only matching, by design
 
 What: a `match` table carries `vid_pid`, and optionally a real `serial`.
