@@ -58,6 +58,36 @@ def test_list_remote_parses_both_devices(monkeypatch):
     ]
 
 
+# D14 (closure): ``usbip list -r`` builds the header from a fixed-size buffer,
+# so a long vendor/product string is cut off and the ``(vid:pid)`` suffix
+# never makes it onto the line. The InstanceId line beneath still carries
+# the vid/pid, so the device must not be dropped.
+LIST_R_OUTPUT_TRUNCATED = (
+    "Exportable USB devices\n"
+    "======================\n"
+    " - 192.0.2.10\n"
+    "        3-3: Silicon Labs : CP210x UART Bridge (10c4:ea60)\n"
+    "           : USB\\VID_10C4&PID_EA60\\0001\n"
+    "           : (Defined at Interface level) (00/00/00)\n"
+    "           :  0 - Vendor Specific Class / unknown subclass / unknown protocol (ff/00/00)\n"
+    "\n"
+    "        5-2: Example Vendor Long Name Incorporated : Composite Android Device With A Very Long Product Descri\n"
+    "           : USB\\VID_18D1&PID_4EE7\\SERIALPHONE01\n"
+    "           : (Defined at Interface level) (00/00/00)\n"
+    "           :  0 - Vendor Specific Class / unknown subclass / unknown protocol (ff/42/01)\n"
+)
+
+
+def test_list_remote_keeps_a_device_with_a_truncated_header(monkeypatch):
+    monkeypatch.setattr(usbip, "_run_unprivileged", lambda exe, args: LIST_R_OUTPUT_TRUNCATED)
+    devices = usbip.list_remote(Path("/usr/sbin/usbip"), "192.0.2.10")
+    assert [(d["busid"], d["vid"], d["pid"], d["serial"]) for d in devices] == [
+        ("3-3", "10c4", "ea60", "0001"),
+        ("5-2", "18d1", "4ee7", "SERIALPHONE01"),
+    ]
+    assert devices[1]["description"].startswith("Example Vendor Long Name Incorporated : ")
+
+
 def test_list_remote_empty_output_is_empty_list(monkeypatch):
     monkeypatch.setattr(usbip, "_run_unprivileged", lambda exe, args: "Exportable USB devices\n======================\n - 192.0.2.10\n")
     assert usbip.list_remote(Path("/usr/sbin/usbip"), "192.0.2.10") == []

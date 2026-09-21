@@ -38,7 +38,11 @@ PRIVILEGED_USBIP_PATH = Path("/usr/sbin/usbip")
 
 _SUDO_PASSWORD_NEEDED = "a password is required"
 
-_HEADER_RE = re.compile(r"^\s*(\S+):\s(.+?)\s\(([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\)\s*$")
+# The ``(vid:pid)`` suffix is optional (D14): ``usbip list -r`` formats the
+# header into a fixed-size buffer, so a long vendor/product string is cut
+# off before the suffix. The InstanceId line that follows carries the same
+# vid/pid and fills the gap.
+_HEADER_RE = re.compile(r"^\s*(\S+):\s(.+?)(?:\s\(([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\))?\s*$")
 _INSTANCE_ID_RE = re.compile(r"^USB\\VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})\\(.*)$")
 _PORT_RE = re.compile(r"^Port (\d+):")
 _LOCAL_BUSID_RE = re.compile(r"^\s*(\d+-\d+)\s*->")
@@ -113,22 +117,32 @@ def list_remote(exe: Path, host_ip: str) -> list[dict[str, Any]]:
     Only the header line (busid, description, vid:pid) and the InstanceId
     line (serial) are parsed; the interface descriptor lines are ignored —
     interface layout is read from sysfs after attach instead (guest.sysfs).
+
+    A header whose product string was truncated has no ``(vid:pid)`` suffix
+    (D14). The vid/pid then come from the InstanceId line. A device with
+    neither source is skipped, as before.
     """
     raw = _run_unprivileged(exe, ["list", "-r", host_ip])
 
     devices: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
+
+    def finish(entry: dict[str, Any] | None) -> None:
+        # No vid/pid from either the header suffix or an InstanceId line:
+        # nothing to identify the device by, so drop it.
+        if entry is not None and entry["vid"] is not None:
+            devices.append(entry)
+
     for line in raw.splitlines():
         header = _HEADER_RE.match(line)
         if header:
-            if current is not None:
-                devices.append(current)
+            finish(current)
             busid, description, vid, pid = header.groups()
             current = {
                 "busid": busid,
                 "description": description,
-                "vid": vid.lower(),
-                "pid": pid.lower(),
+                "vid": vid.lower() if vid else None,
+                "pid": pid.lower() if pid else None,
                 "serial": None,
             }
             continue
@@ -138,10 +152,12 @@ def list_remote(exe: Path, host_ip: str) -> list[dict[str, Any]]:
                 stripped = stripped[1:].strip()
             instance = _INSTANCE_ID_RE.match(stripped)
             if instance:
-                _, _, tail = instance.groups()
+                vid, pid, tail = instance.groups()
+                if current["vid"] is None:
+                    current["vid"] = vid.lower()
+                    current["pid"] = pid.lower()
                 current["serial"] = tail or None
-    if current is not None:
-        devices.append(current)
+    finish(current)
     return devices
 
 
