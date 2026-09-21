@@ -5,7 +5,7 @@ Two privilege tiers, matched to docs/MEASURED.md "Guest side":
 - ``usbip list -r <host_ip>`` needs no privilege at all — run bare.
 - ``usbip attach`` / ``detach`` / ``port`` need root, granted via a narrow
   ``sudoers.d`` rule the guest is provisioned with out of band (not part of
-  this repo — see LOCAL.md). That rule is pinned to the literal path
+  this repo — see SECURITY.md "Guest-side privilege"). That rule is pinned to the literal path
   ``/usr/sbin/usbip``, so the privileged calls here use that exact path
   rather than whatever ``list -r`` resolved — a different binary path (e.g.
   one found via ``PATH``) would not match the sudoers rule and ``sudo -n``
@@ -87,7 +87,7 @@ def _run_privileged(args: list[str]) -> str:
             raise errors.AccessDeniedError(
                 "sudo declined to run usbip without a password — the "
                 f"{PRIVILEGED_USBIP_PATH} NOPASSWD grant is missing or doesn't match "
-                "(see LOCAL.md, or `doctor` for a diagnosis)",
+                '(see SECURITY.md "Guest-side privilege", or `doctor` for a diagnosis)',
                 detail={"command": args, "stderr": stderr},
             )
         raise errors.UsbipCallError(

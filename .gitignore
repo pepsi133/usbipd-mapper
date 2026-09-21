@@ -35,6 +35,7 @@ build/
 .idea/
 .vscode/
 .remember/
+.claude/
 
 # Local secrets. Never tracked.
 .env*

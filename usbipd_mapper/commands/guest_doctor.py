@@ -58,8 +58,8 @@ def run(info: context.RuntimeInfo) -> list[dict[str, Any]]:
             "sudoers grant for usbip",
             sudoers_ok,
             detail=sudo_l.stdout.strip() or sudo_l.stderr.strip(),
-            remedy=f"no NOPASSWD grant for {usbip.PRIVILEGED_USBIP_PATH} — see LOCAL.md for how this "
-            "guest was provisioned",
+            remedy=f"no NOPASSWD grant for {usbip.PRIVILEGED_USBIP_PATH} — see SECURITY.md "
+            '"Guest-side privilege" for how this guest is provisioned',
         )
     )
 
