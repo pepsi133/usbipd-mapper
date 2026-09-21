@@ -220,6 +220,42 @@ def test_adopts_a_device_the_host_attached_and_it_is_detachable(monkeypatch):
     assert json.loads(out)["data"]["attached"] == []
 
 
+def test_status_lists_two_adopted_imports(monkeypatch):
+    """D17 (closure): attached.save sorted on busid, which is None for an
+    adopted entry, so two adopted entries raised TypeError on the save."""
+    monkeypatch.setattr(usbip, "imported_local_busids", lambda: {"00": "1-1", "01": "1-2"})
+    kernel = {"1-1": ("10c4", "ea60", "0001"), "1-2": ("1915", "521f", "SERIALNRF01")}
+    monkeypatch.setattr(sysfs, "device_at", lambda local_busid: kernel.get(local_busid))
+
+    code, out, _ = run(["--json", "status"])
+    assert code == 0
+    rows = json.loads(out)["data"]["attached"]
+    assert [(r["id"], r["port"], r["adopted"]) for r in rows] == [
+        ("10c4:ea60/0001", "00", True),
+        ("1915:521f/SERIALNRF01", "01", True),
+    ]
+
+
+def test_status_lists_a_tracked_entry_before_an_adopted_one(monkeypatch):
+    """D17 (closure): a mixed set, one entry this tool attached and one it
+    adopted, raised the same TypeError. The tracked entry sorts first."""
+    monkeypatch.setattr(usbip, "attach", lambda host_ip, busid: "00")
+    monkeypatch.setattr(sysfs, "poll_dev_nodes", lambda vid, pid, serial: [])
+    code, _, _ = run(["--json", "attach", "3-3"])
+    assert code == 0
+
+    monkeypatch.setattr(usbip, "imported_local_busids", lambda: {"00": "1-1", "07": "1-9"})
+    monkeypatch.setattr(sysfs, "device_at", lambda local_busid: ("1915", "521f", "SERIALNRF01") if local_busid == "1-9" else None)
+
+    code, out, _ = run(["--json", "status"])
+    assert code == 0
+    rows = json.loads(out)["data"]["attached"]
+    assert [(r["id"], r["busid"], r["port"], r["adopted"]) for r in rows] == [
+        ("10c4:ea60/0001", "3-3", "00", False),
+        ("1915:521f/SERIALNRF01", None, "07", True),
+    ]
+
+
 def test_stale_adopted_entry_warning_names_the_entry_without_none(monkeypatch):
     """D16 (closure): an adopted entry has no host busid. When the kernel
     later drops it, the stale-entry warning must say so in words, not print

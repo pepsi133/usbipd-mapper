@@ -81,7 +81,11 @@ def load(path: Path) -> dict[str, AttachedEntry]:
 
 def save(path: Path, entries: dict[str, AttachedEntry]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"attached": [asdict(e) for e in sorted(entries.values(), key=lambda e: e.busid)]}
+    # D17: an adopted entry has busid None, which does not compare with a
+    # str or with another None. Tracked entries sort first by busid,
+    # adopted entries last by port.
+    ordered = sorted(entries.values(), key=lambda e: (e.busid is None, e.busid or "", e.port))
+    payload = {"attached": [asdict(e) for e in ordered]}
     tmp_path = path.with_name(f"{path.name}.tmp{os.getpid()}")
     tmp_path.write_text(json.dumps(payload, indent=2))
     os.replace(tmp_path, path)
