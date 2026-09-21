@@ -277,7 +277,7 @@ def test_stale_adopted_entry_warning_names_the_entry_without_none(monkeypatch):
     stale_warnings = [w for w in envelope["warnings"] if "stale" in w]
     assert len(stale_warnings) == 1
     assert "None" not in stale_warnings[0]
-    assert "unknown busid (port 07)" in stale_warnings[0]
+    assert "unknown (adopted) (port 07)" in stale_warnings[0]
 
 
 def test_doctor_reports_guest_checks(monkeypatch):
