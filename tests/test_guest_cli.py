@@ -220,6 +220,30 @@ def test_adopts_a_device_the_host_attached_and_it_is_detachable(monkeypatch):
     assert json.loads(out)["data"]["attached"] == []
 
 
+def test_stale_adopted_entry_warning_names_the_entry_without_none(monkeypatch):
+    """D16 (closure): an adopted entry has no host busid. When the kernel
+    later drops it, the stale-entry warning must say so in words, not print
+    the literal ``None``."""
+    monkeypatch.setattr(usbip, "imported_local_busids", lambda: {"07": "1-9"})
+    monkeypatch.setattr(sysfs, "device_at", lambda local_busid: ("10c4", "ea60", "0001") if local_busid == "1-9" else None)
+    code, out, _ = run(["--json", "status"])
+    assert code == 0
+    assert json.loads(out)["data"]["attached"][0]["adopted"] is True
+
+    # The import is gone and the kernel has no matching device: the adopted
+    # entry is now stale.
+    monkeypatch.setattr(usbip, "imported_local_busids", lambda: {})
+    monkeypatch.setattr(sysfs, "device_present", lambda vid, pid, serial: False)
+    code, out, _ = run(["--json", "status"])
+    assert code == 0
+    envelope = json.loads(out)
+    assert envelope["data"]["attached"] == []
+    stale_warnings = [w for w in envelope["warnings"] if "stale" in w]
+    assert len(stale_warnings) == 1
+    assert "None" not in stale_warnings[0]
+    assert "unknown busid (port 07)" in stale_warnings[0]
+
+
 def test_doctor_reports_guest_checks(monkeypatch):
     monkeypatch.setattr(usbip, "list_remote", lambda exe, host_ip: [])
     from usbipd_mapper.commands import guest_doctor

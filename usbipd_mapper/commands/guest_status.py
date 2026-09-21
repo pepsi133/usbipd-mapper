@@ -48,7 +48,7 @@ def handle(args: argparse.Namespace, info: context.RuntimeInfo) -> dict[str, Any
         warnings.append(
             f"cleared {len(stale)} stale attached.json entr{'y' if len(stale) == 1 else 'ies'} the "
             "kernel no longer has a matching device for: "
-            + ", ".join(f"{e.busid} (port {e.port})" for e in stale)
+            + ", ".join(f"{e.busid if e.busid is not None else 'unknown busid'} (port {e.port})" for e in stale)
         )
     if adopted:
         warnings.append(
