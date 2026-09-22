@@ -55,6 +55,47 @@ the record write is a second SSH round trip per attach.
 What unblocks it: a decision on whether the guest client becomes required,
 and a test of the reconcile path when the record write fails.
 
+## D18: guest `adb push` over USB/IP stalls after a 512-multiple payload, the zero-length-packet chain
+
+What: Linux adb sends a zero-length bulk-OUT packet after any payload that
+is a multiple of 512 bytes. When that payload is not also a multiple of the
+phone's 16384-byte read block, the phone's last block stays partly filled
+and waits for the terminator. On the USB/IP host path that zero-length URB
+completes with success and never reaches the phone's read, so the push
+stalls. Workaround, empirical: a guest adb server on an abstract unix socket
+pushed 256 MiB 3 of 3 clean, md5 match. docs/MEASURED.md holds the numbers.
+Why it waits: the fault sits below the tool. The attribution stays open
+between the stub driver, the Windows USB stack and the phone gadget.
+What unblocks it: the direct-plug probe on a plain Linux host, which settles
+the attribution. A v2 idea, not scheduled: guest `doctor` warns when the adb
+server listens on a TCP socket, because that path is the one that stalls.
+
+## D19: the Relay HID class fails criteria 2 and 3 on the guest
+
+What: The adutux driver creates /dev/adutux0 root-only, mode 0600, so
+criteria 2 and 3 of the guest access test fail.
+Why it waits: the adutux subsystem match in the udev rule is unverified
+until the relay is on the bus.
+What unblocks it: a udev rule in the guest rebuild script, file
+`/etc/udev/rules.d/70-adutux.rules`. The rule ships with
+`SUBSYSTEM=="usbmisc"`. That subsystem stays unverified until the relay
+retest.
+
+## D20: three guest install-script gaps found in session 2
+
+Session 2 found three guest install-script gaps (adutux udev rule,
+ModemManager, abstract-socket adb server). Applied on 2026-09-22 in the
+operator's private platform repository by the closure's last chat. Kept
+here as the record of the finding.
+
+## D21: state diagram and privilege table docs
+
+What: BUILD.md promised both. Neither exists. docs/MEASURED.md
+'Privilege boundary' is the seed for the table.
+Why it waits: v0.1.0 shipped without them and the README covers the
+same ground in prose.
+What unblocks it: a docs pass after v0.1.0.
+
 ## Serial-only matching, by design
 
 What: a `match` table carries `vid_pid`, and optionally a real `serial`.

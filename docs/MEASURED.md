@@ -182,7 +182,8 @@ with the adapter behind a 4-port isolated USB hub.
   empty send queue. The socket carried no bytes in either direction for 611 s
   while the guest still listed the device; then the host closed the socket.
   The same phone pushes 256 MiB three times from WSL and from Windows without
-  a stall. One of the two cables additionally slowed the guest push to under
+  a stall. See docs/BACKLOG.md D18 for the mechanism and the workaround.
+  One of the two cables additionally slowed the guest push to under
   1 MiB/s. Cause unknown; not diagnosed here.
 - The TTL cable's byte errors at 921600 baud occurred on the guest only, in
   one run. A retry on the guest passed 921600 baud twice and 3000000 baud
