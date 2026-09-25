@@ -74,8 +74,9 @@ server listens on a TCP socket, because that path is the one that stalls.
 
 What: The adutux driver creates /dev/adutux0 root-only, mode 0600, so
 criteria 2 and 3 of the guest access test fail.
-Why it waits: the adutux subsystem match in the udev rule is unverified
-until the relay is on the bus.
+Why it waits: resolved. SUBSYSTEM=="usbmisc" verified 2026-09-26. The relay
+attached to the guest by name, /dev/adutux0 came up mode 0660 group
+plugdev, and the lab user opened it read-write. Criteria 2 and 3 pass.
 What unblocks it: a udev rule in the guest rebuild script, file
 `/etc/udev/rules.d/70-adutux.rules`. The rule ships with
 `SUBSYSTEM=="usbmisc"`. That subsystem stays unverified until the relay
@@ -95,6 +96,20 @@ What: BUILD.md promised both. Neither exists. docs/MEASURED.md
 Why it waits: v0.1.0 shipped without them and the README covers the
 same ground in prose.
 What unblocks it: a docs pass after v0.1.0.
+
+## D22: the forced flag reads false while a device is Attached
+
+What: `list` reads `forced` from the `usbipd list` text. While a device is
+Attached, that text shows the Attached state and not `Shared (forced)`, so
+`forced` reads false for a device that was force-bound. Observed on
+2026-09-26 with the phone.
+
+Why it waits: display only. The bind is still forced. No command
+misbehaves.
+
+What unblocks it: carry the last observed `forced` value in `state.json`
+across the Attached state, or read the bind mode from `usbipd state` if a
+future usbipd-win exposes it.
 
 ## Serial-only matching, by design
 
