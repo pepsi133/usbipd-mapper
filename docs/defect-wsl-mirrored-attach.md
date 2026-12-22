@@ -142,6 +142,8 @@ explains both failures, and mirrored networking is not it.
 **The WSL path was not retested after the force-bind.** It may well work now.
 That is the open question in section 6.
 
+**Update, 2026-12-22:** retested. It works. See the update in section 6.
+
 The lesson is the one this lab already writes down: reason from captured
 device state, not from a plausible upstream report that matches the symptom.
 
@@ -171,6 +173,11 @@ usbipd attach --wsl --busid 3-4 ; adb devices
 ```
 
 It was not run, because the phone was in use by the Hyper-V guest at the time.
+
+**Closed, 2026-12-22:** yes. With a forced bind, `usbipd attach --wsl` works under
+mirrored networking. It was measured with usbipd-win 5.3.0 and two phones, the
+OnePlus 6T and a Galaxy S21 FE: `usbipd list` showed `Attached` and an adb shell
+worked. This clears mirrored networking as the cause. See [WSL-ADB.md](WSL-ADB.md).
 
 ## 7. What this means for usbipd-mapper
 
@@ -233,9 +240,9 @@ exit=1
 `usbipd policy list` is also empty and offers nothing here, because policy
 rules govern who may attach, not what is bound.
 
-Whether the existing busid force-bind carries over to the new instance is
-**still untested**, and it can only be tested with the phone actually in the
-bootloader. The operational answer is to check at that moment:
+**Update, 2026-12-22:** the existing force-bind does not carry over to the new
+instance. With the phone in fastboot mode on the same busid, an attach from the
+guest failed with `Device not found`. Check and bind at that moment:
 
 ```powershell
 usbipd list                          # look at the OnePlus row

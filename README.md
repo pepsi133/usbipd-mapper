@@ -23,6 +23,8 @@ guest and runs `usbip attach` there itself, verifying from the host's own
 - **Host:** Windows 11, [`usbipd-win`](https://github.com/dorssel/usbipd-win)
   installed, Python 3.11+. Run from Windows natively or from WSL — both are
   detected automatically (`usbipd-mapper doctor` reports which).
+- **WSL as the target:** this tool has no WSL target. Use `usbipd.exe attach --wsl`
+  directly. For ADB to a phone, see [`docs/WSL-ADB.md`](docs/WSL-ADB.md).
 - **Guest:** a Linux Hyper-V guest with `usbip-utils` (the `usbip` binary)
   and the `vhci-hcd` kernel module loaded, reachable from the host over SSH
   with key-based auth (this tool never prompts for a password —
