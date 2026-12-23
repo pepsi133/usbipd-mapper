@@ -282,8 +282,9 @@ A phone has one owner at a time: Windows, WSL or one VM.
 
 ## Not proven
 
-- Recovery by the timer after a real PC restart or a WSL restart.
-- A full day of idle time. The longest wait without a person was about 10 minutes.
+- Recovery by the timer after a WSL restart without a PC restart. After one real PC restart, the timer
+  attached both phones 67 seconds after WSL started, and one had a new busid (2026-12-23) [M].
+- A full day of idle time. The longest measured attach without a person was 88 minutes.
 - That a lost attach caused each earlier failure. The logs cover only some days.
 - The effect of a firmware update on the key and the settings.
 - Fastboot from WSL. It was used only from a Hyper-V guest.
