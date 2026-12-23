@@ -5,7 +5,7 @@ usbipd-mapper attaches devices to Hyper-V guests over SSH. It has no WSL target.
 
 How to read the claims:
 
-- **[M]** Measured on one PC, 2026-11-27 to 2026-12-22: Windows 11, usbipd-win 5.3.0, WSL2 with
+- **[M]** Measured on one PC, 2026-11-27 to 2026-12-23: Windows 11, usbipd-win 5.3.0, WSL2 with
   `networkingMode=Mirrored`, Kali, kernel 6.18. Phones: Galaxy S21 FE (Android 16, One UI 8.0)
   and OnePlus 6T (Android 11).
 - **[S]** From a source, with a link. Android source code (AOSP) can differ from the vendor's version.
@@ -22,7 +22,8 @@ quotes: `"/mnt/c/Program Files/usbipd-win/usbipd.exe" list`.
    attach nothing (see [the defect record](defect-wsl-mirrored-attach.md)).
 3. Attach, not elevated: `usbipd.exe attach --wsl --busid <busid>`.
 4. Make sure that `usbipd.exe list` shows `Attached`. Do not trust the exit code.
-5. Select the adb socket: `export ADB_SERVER_SOCKET=localabstract:adb-wsl`.
+5. Select the adb socket: `export ADB_SERVER_SOCKET=localabstract:adb-wsl`, or install the
+   [wrapper](#one-adb-server-only) once.
 6. Run `adb devices`. If it shows `unauthorized`, unlock the phone and accept the prompt. Select
    "Always allow from this computer".
 
@@ -117,9 +118,17 @@ and was not measured. After an update, check the settings and accept the prompt 
 ## One adb server only
 
 - Under mirrored networking, the adb server did not start on its default TCP port [M]. Use an
-  abstract socket and set the variable in the startup file of the shell:
-  `export ADB_SERVER_SOCKET=localabstract:adb-wsl`.
-- A shell without the variable starts a second server. That server cannot open a phone that the first
+  abstract socket: `ADB_SERVER_SOCKET=localabstract:adb-wsl`. To set it for each
+  caller that finds adb through PATH, save this as `/usr/local/bin/adb` and make it executable. Arguments,
+  exit code and a value that the caller sets pass through [M]. If the real adb is not at `/usr/bin/adb`,
+  write its path in the last line. That path must not be the wrapper itself, or it starts itself forever:
+
+  ```sh
+  #!/bin/sh
+  export ADB_SERVER_SOCKET="${ADB_SERVER_SOCKET:-localabstract:adb-wsl}"
+  exec /usr/bin/adb "$@"
+  ```
+- Without the wrapper, a shell without the variable starts a second server. That server cannot open a phone that the first
   one holds: `LIBUSB_ERROR_BUSY` [M].
 - Use the same socket name in each shell, script and IDE.
 
